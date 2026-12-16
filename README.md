@@ -1,0 +1,92 @@
+# DEAD-DROP TRANSLATOR
+
+> Consola de radio 100 % client-side que cifra mensajes con **AES-256-GCM** y los oculta en los bits menos significativos de una imagen **PNG**.
+> A 100 % client-side radio console that encrypts messages with **AES-256-GCM** and hides them in the least significant bits of a **PNG** image.
+
+**Demo:** https://whitecurrix.github.io/dead-drop-translator/
+
+---
+
+## 🇪🇸 Español
+
+### Qué es
+Una "estación de números" de bolsillo. En modo **TX** escribes un mensaje, eliges una clave y el mensaje se cifra y se inyecta dentro de una imagen portadora que se descarga como PNG. En modo **RX** cargas ese PNG, introduces la clave y el mensaje se extrae y se descifra.
+
+No hay backend, ni dependencias npm, ni bundlers, ni CDN. Todo ocurre en tu navegador: el texto y la clave **nunca salen del dispositivo**.
+
+### Arquitectura de seguridad
+
+| Capa | Detalle |
+|---|---|
+| Derivación de clave | `PBKDF2` · `SHA-256` · 100 000 iteraciones · salt aleatorio de 16 bytes |
+| Cifrado | `AES-GCM` 256 bits · IV aleatorio de 12 bytes por mensaje · etiqueta de autenticación de 128 bits |
+| Esteganografía | LSB en los canales R, G y B (3 bits por píxel); canal Alpha forzado a 255 |
+| Formato de salida | `image/png` (sin pérdida) |
+
+Formato binario del paquete oculto:
+
+```
+[ MAGIC "DD01" (4 B) ][ SALT (16 B) ][ IV (12 B) ][ LONGITUD (4 B, Uint32 big-endian) ][ CIPHERTEXT + TAG ]
+```
+
+- Los bytes se escriben MSB primero, un bit por canal: `(byte & 0xFE) | bit`.
+- Capacidad: `ancho × alto × 3` bits. Una portadora de 600×600 admite ~135 000 bytes.
+- Forzar `alpha = 255` evita que el navegador premultiplique el color y destruya los LSB.
+- AES-GCM es autenticado: una clave errónea o una imagen manipulada provoca `OperationError` → `[ ACCESO DENEGADO: CLAVE INVÁLIDA ]`.
+- La semilla de **random.org** (con timeout de 1,5 s y fallback a `crypto.getRandomValues()`) solo decide el **dibujo** de la portadora. La sal y el IV siempre salen de `crypto.getRandomValues()`.
+
+> ⚠️ La esteganografía oculta *que* hay un mensaje, pero no es invisible a un análisis estadístico. La confidencialidad real la da AES-GCM: usa una frase de paso larga y compártela por otro canal.
+
+### Advertencia sobre la compresión de imagen
+**Enviar siempre como ARCHIVO / DOCUMENTO sin compresión.** WhatsApp, Telegram (como foto), Instagram, X, etc. recomprimen o convierten a JPEG/WebP y eso **borra los bits ocultos**. Tampoco edites, recortes ni redimensiones el PNG.
+
+### Uso
+1. **TX:** escribe el mensaje → introduce la clave → pulsa **GENERAR PORTADORA** (o carga una imagen propia) → **CIFRAR · INYECTAR · DESCARGAR PNG**. Se descarga `deaddrop_carrier_[timestamp].png`.
+2. Envía el PNG **como documento**. Comparte la clave por otro canal.
+3. **RX:** activa el interruptor → suelta el PNG en el osciloscopio (o púlsalo para elegirlo) → introduce la clave → **EXTRAER · DESCIFRAR** → **[ COPIAR MENSAJE ]**.
+
+### Ejecutar en local
+Web Crypto necesita un contexto seguro (HTTPS o `localhost`):
+```bash
+git clone https://github.com/WhiteCurriX/dead-drop-translator.git
+cd dead-drop-translator
+python3 -m http.server 8080   # abre http://localhost:8080
+```
+
+### Archivos
+- `index.html` — estructura semántica de la consola.
+- `style.css` — estética de hardware analógico, responsive, con `prefers-reduced-motion`.
+- `app.js` — criptografía, esteganografía LSB, arte generativo, osciloscopio y sonido Web Audio.
+
+---
+
+## 🇬🇧 English
+
+### What it is
+A pocket "numbers station". In **TX** mode you type a message and a passphrase; the message is encrypted and injected into a carrier image that is downloaded as a PNG. In **RX** mode you load that PNG, enter the passphrase, and the message is extracted and decrypted.
+
+No backend, no npm dependencies, no bundlers, no CDNs. Everything runs in your browser; plaintext and passphrase **never leave the device**.
+
+### Security architecture
+- **Key derivation:** PBKDF2-SHA-256, 100,000 iterations, random 16-byte salt.
+- **Encryption:** AES-256-GCM, random 12-byte IV per message, 128-bit auth tag.
+- **Steganography:** LSB of the R, G, B channels (3 bits/pixel); alpha forced to 255 to avoid browser premultiplication.
+- **Packet:** `"DD01" (4) | salt (16) | IV (12) | length (4, Uint32 BE) | ciphertext+tag`.
+- **Entropy:** random.org (1.5 s `AbortController` timeout, silent fallback to `crypto.getRandomValues()`) only seeds the carrier artwork; salt and IV always come from `crypto.getRandomValues()`.
+
+### Compression warning
+**Always send the PNG as a FILE / DOCUMENT.** Messaging apps that send it as a regular photo recompress it and destroy the hidden bits. Do not edit, crop, or resize the image.
+
+### Usage
+1. **TX:** message → passphrase → **GENERAR PORTADORA** (or upload your own image) → **CIFRAR · INYECTAR · DESCARGAR PNG**.
+2. Send the PNG as a document; share the passphrase through another channel.
+3. **RX:** flip the switch → drop the PNG onto the oscilloscope → passphrase → **EXTRAER · DESCIFRAR**.
+
+### Run locally
+```bash
+python3 -m http.server 8080   # then open http://localhost:8080
+```
+
+---
+
+MIT · Hecho por [WhiteCurriX](https://github.com/WhiteCurriX)
