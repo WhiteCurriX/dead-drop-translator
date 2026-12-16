@@ -2025,15 +2025,27 @@
     });
   })();
 
+  /** Abre un <dialog> como modal; si el navegador no lo admite, lo muestra igualmente. */
+  function openDialog(d) {
+    if (d.open) return;
+    try {
+      if (typeof d.showModal === 'function') { d.showModal(); return; }
+    } catch (_) { /* cae al modo atributo */ }
+    d.setAttribute('open', '');
+    d.classList.add('is-fallback');
+  }
+  function closeDialog(d) {
+    try { if (typeof d.close === 'function' && d.open) { d.close(); } } catch (_) { /* sin soporte */ }
+    d.removeAttribute('open');
+    d.classList.remove('is-fallback');
+  }
+
   function openSheet() {
-    const d = ui.morseSheet;
-    if (typeof d.showModal === 'function') { if (!d.open) d.showModal(); } else d.setAttribute('open', '');
+    openDialog(ui.morseSheet);
     Sound.click();
   }
   document.querySelectorAll('[data-open-sheet]').forEach(function (b) { b.addEventListener('click', openSheet); });
-  ui.sheetClose.addEventListener('click', function () {
-    if (typeof ui.morseSheet.close === 'function') ui.morseSheet.close(); else ui.morseSheet.removeAttribute('open');
-  });
+  ui.sheetClose.addEventListener('click', function () { MorsePlayer.stop(); closeDialog(ui.morseSheet); });
   ui.morseSheet.addEventListener('click', function (e) { if (e.target === ui.morseSheet) ui.sheetClose.click(); });
 
   /* ---------- Misión Morse: escuchar la clave ---------- */
@@ -2073,12 +2085,12 @@
     }
     function open() {
       show(0);
-      if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+      openDialog(dlg);
       ui.briefNext.focus();
     }
     function close() {
       store.set('dd_briefed', '1');
-      if (typeof dlg.close === 'function' && dlg.open) dlg.close(); else dlg.removeAttribute('open');
+      closeDialog(dlg);
     }
 
     ui.briefNext.addEventListener('click', function () {

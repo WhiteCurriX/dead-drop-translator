@@ -675,3 +675,11 @@ body[data-mode="tx"]::after { content: "▼ SUELTA PARA ADJUNTARLO · SI ES UN P
     scroll-behavior: auto !important;
   }
 }
+
+/* ---------- Diálogos: respaldo para navegadores sin showModal() ---------- */
+dialog:not([open]) { display: none; }
+dialog.is-fallback {
+  position: fixed; inset: 0; margin: auto; z-index: 300;
+  height: fit-content;
+  box-shadow: 0 0 0 100vmax rgba(5,6,8,0.8), 0 24px 60px rgba(0,0,0,0.7);
+}
