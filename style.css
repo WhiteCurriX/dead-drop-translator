@@ -90,6 +90,9 @@ body {
 
 h1, h2, p { margin: 0; }
 
+/* `hidden` manda siempre, aunque el componente defina su propio display */
+[hidden] { display: none !important; }
+
 .visually-hidden {
   position: absolute !important;
   width: 1px; height: 1px;
@@ -414,6 +417,45 @@ body::after {
   transition: opacity 120ms ease;
 }
 body.is-dragging::after { opacity: 1; }
+
+body[data-mode="tx"]::after { content: "▼ SUELTA PARA ADJUNTARLO · SI ES UN PNG INTERCEPTADO, SE LEERÁ ▼"; }
+
+/* ---------- Adjuntos (TX) ---------- */
+.attach { display: grid; gap: var(--space-2); }
+.attach__btn { width: 100%; flex-wrap: wrap; border-style: dashed; }
+.attach__btn .field__hint { font-size: var(--text-xs); }
+.attach__chip {
+  display: flex; align-items: center; gap: var(--space-3);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  background: var(--bg-inset); border: 1px solid rgba(0,255,102,0.35);
+  border-radius: var(--radius-md); box-shadow: var(--shadow-inset);
+  animation: panel-in 200ms ease-out both;
+}
+.attach__chip[hidden] { display: none; }
+.attach__icon {
+  display: grid; place-items: center; flex: none; width: 40px; height: 40px;
+  border-radius: var(--radius-sm); color: var(--slate-900); background: var(--signal);
+  font-weight: 800; font-size: var(--text-xs); letter-spacing: 0.04em;
+  box-shadow: 0 0 10px rgba(0,255,102,0.4);
+}
+.attach__meta { display: grid; min-width: 0; flex: 1; }
+.attach__meta b { color: var(--signal); font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach__meta small { color: var(--text-dim); font-size: var(--text-xs); }
+
+/* ---------- Archivo recuperado (RX) ---------- */
+.filecard {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-3); align-items: center;
+  padding: var(--space-3); border-radius: var(--radius-md);
+  border: 1px solid rgba(0,255,102,0.35); background: rgba(0,255,102,0.04);
+  animation: panel-in 260ms ease-out both;
+}
+.filecard[hidden] { display: none; }
+.filecard__preview { width: 96px; aspect-ratio: 1; border-radius: var(--radius-sm); overflow: hidden; border: 1px solid var(--border-metal); background: var(--bg-inset); }
+.filecard__preview[hidden] { display: none; }
+.filecard__preview img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.filecard__body { display: grid; gap: var(--space-2); min-width: 0; grid-column: 2; }
+.filecard__preview[hidden] + .filecard__body { grid-column: 1 / -1; }
+.filecard__name { font-weight: 700; color: var(--text-primary); overflow-wrap: anywhere; }
 
 /* ---------- Cabecera: acciones y rango ---------- */
 .header__actions { display: flex; gap: var(--space-2); flex: none; flex-wrap: wrap; justify-content: flex-end; }

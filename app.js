@@ -10,7 +10,8 @@
   /* ------------------------------------------------------------------ */
   /* 1. CONSTANTES DEL PROTOCOLO                                         */
   /* ------------------------------------------------------------------ */
-  const MAGIC = 'DD01';
+  const MAGIC = 'DD01';          // carga útil = texto UTF-8
+  const MAGIC_FILE = 'DD02';     // carga útil = texto opcional + archivo adjunto
   const MAGIC_LEN = 4;
   const SALT_LEN = 16;
   const IV_LEN = 12;
@@ -19,7 +20,10 @@
   const PBKDF2_ITERATIONS = 100000;
   const GCM_TAG_LEN = 16;
   const CARRIER_SIZE = 600;
+  const MAX_CARRIER_SIDE = 4096;
   const MAX_UPLOAD_SIDE = 2048;
+  const MAX_FILE_BYTES = 3 * 1024 * 1024;
+  const FLAG_GZIP = 1;
   const RANDOM_ORG_URL = 'https://www.random.org/integers/?num=16&min=0&max=255&col=1&base=10&format=plain&rnd=new';
   const ENTROPY_TIMEOUT_MS = 1500;
 
@@ -58,17 +62,20 @@
 
   /**
    * Cifra y empaqueta:
-   * [MAGIC "DD01" (4)] + [SALT (16)] + [IV (12)] + [PAYLOAD_LENGTH (4, Uint32 BE)] + [CIPHERTEXT]
+   * [MAGIC (4)] + [SALT (16)] + [IV (12)] + [PAYLOAD_LENGTH (4, Uint32 BE)] + [CIPHERTEXT]
+   * `input` puede ser texto (DD01) o bytes ya empaquetados (DD02).
    */
-  async function encryptAndPack(plaintext, password) {
+  async function encryptAndPack(input, password, magic) {
+    const m = magic || MAGIC;
+    const plainBytes = typeof input === 'string' ? enc.encode(input) : input;
     const salt = randomBytes(SALT_LEN);
     const iv = randomBytes(IV_LEN);
     const key = await deriveKey(password, salt);
-    const cipherBuf = await getSubtle().encrypt({ name: 'AES-GCM', iv: iv }, key, enc.encode(plaintext));
+    const cipherBuf = await getSubtle().encrypt({ name: 'AES-GCM', iv: iv }, key, plainBytes);
     const ciphertext = new Uint8Array(cipherBuf);
 
     const packet = new Uint8Array(HEADER_LEN + ciphertext.length);
-    packet.set(enc.encode(MAGIC), 0);
+    packet.set(enc.encode(m), 0);
     packet.set(salt, MAGIC_LEN);
     packet.set(iv, MAGIC_LEN + SALT_LEN);
     new DataView(packet.buffer).setUint32(MAGIC_LEN + SALT_LEN + IV_LEN, ciphertext.length, false);
@@ -76,28 +83,109 @@
     return packet;
   }
 
-  /** Lee la cabecera de 36 bytes. Devuelve null si el MAGIC no coincide. */
+  /** Lee la cabecera de 36 bytes. Devuelve null si el MAGIC no es DD01 ni DD02. */
   function parseHeader(header) {
     if (!header || header.length < HEADER_LEN) return null;
     const magic = String.fromCharCode(header[0], header[1], header[2], header[3]);
-    if (magic !== MAGIC) return null;
+    if (magic !== MAGIC && magic !== MAGIC_FILE) return null;
     const dv = new DataView(header.buffer, header.byteOffset, header.byteLength);
     return {
+      magic: magic,
       salt: header.slice(MAGIC_LEN, MAGIC_LEN + SALT_LEN),
       iv: header.slice(MAGIC_LEN + SALT_LEN, MAGIC_LEN + SALT_LEN + IV_LEN),
       length: dv.getUint32(MAGIC_LEN + SALT_LEN + IV_LEN, false)
     };
   }
 
-  /** Descifra. Lanza un Error con name 'OperationError' si la clave es incorrecta. */
-  async function decryptPayload(ciphertext, password, salt, iv) {
+  /** Descifra a bytes. Lanza un Error con name 'OperationError' si la clave es incorrecta. */
+  async function decryptBytes(ciphertext, password, salt, iv) {
     const key = await deriveKey(password, salt);
-    const plainBuf = await getSubtle().decrypt({ name: 'AES-GCM', iv: iv }, key, ciphertext);
-    return dec.decode(plainBuf);
+    return new Uint8Array(await getSubtle().decrypt({ name: 'AES-GCM', iv: iv }, key, ciphertext));
+  }
+
+  /** Descifra a texto (DD01). */
+  async function decryptPayload(ciphertext, password, salt, iv) {
+    return dec.decode(await decryptBytes(ciphertext, password, salt, iv));
   }
 
   function estimatePacketBytes(text) {
     return HEADER_LEN + enc.encode(text).length + GCM_TAG_LEN;
+  }
+
+  /* ---------- Carga útil con archivo (DD02) ----------
+     Texto plano antes de cifrar:
+       [FLAGS (1)] + CUERPO   (FLAGS bit0 = CUERPO comprimido con gzip)
+     CUERPO:
+       [NAME_LEN (2, BE)] [NAME utf8] [MIME_LEN (1)] [MIME ascii]
+       [TEXT_LEN (4, BE)] [TEXT utf8] [FILE bytes]
+     Nombre y tipo van DENTRO del cifrado: un interceptor no ve qué archivo es. */
+  async function gzip(bytes, mode) {
+    const Stream = mode === 'c' ? root.CompressionStream : root.DecompressionStream;
+    if (typeof Stream === 'undefined') return null;
+    const s = new Blob([bytes]).stream().pipeThrough(new Stream('gzip'));
+    return new Uint8Array(await new Response(s).arrayBuffer());
+  }
+
+  function fileBodyLength(text, name, mime, size) {
+    return 2 + enc.encode(name).length + 1 + mime.length + 4 + enc.encode(text).length + size;
+  }
+
+  function estimateFilePacketBytes(text, name, mime, size) {
+    return HEADER_LEN + GCM_TAG_LEN + 1 + fileBodyLength(text, name, mime, size);
+  }
+
+  async function packFilePayload(text, name, mime, fileBytes) {
+    const nameB = enc.encode(String(name || 'archivo').slice(0, 200));
+    const mimeB = enc.encode(/^[\w.+-]+\/[\w.+-]+$/.test(mime || '') ? mime.slice(0, 100) : 'application/octet-stream');
+    const textB = enc.encode(text || '');
+    const body = new Uint8Array(2 + nameB.length + 1 + mimeB.length + 4 + textB.length + fileBytes.length);
+    const dv = new DataView(body.buffer);
+    let o = 0;
+    dv.setUint16(o, nameB.length, false); o += 2;
+    body.set(nameB, o); o += nameB.length;
+    body[o++] = mimeB.length;
+    body.set(mimeB, o); o += mimeB.length;
+    dv.setUint32(o, textB.length, false); o += 4;
+    body.set(textB, o); o += textB.length;
+    body.set(fileBytes, o);
+
+    let flags = 0, payloadBody = body;
+    const packed = await gzip(body, 'c');
+    if (packed && packed.length < body.length * 0.95) { flags |= FLAG_GZIP; payloadBody = packed; }
+    const out = new Uint8Array(1 + payloadBody.length);
+    out[0] = flags;
+    out.set(payloadBody, 1);
+    return out;
+  }
+
+  async function unpackFilePayload(plain) {
+    if (!plain || plain.length < 1) throw new Error('Carga vacía');
+    let body = plain.subarray(1);
+    if (plain[0] & FLAG_GZIP) {
+      body = await gzip(body, 'd');
+      if (!body) throw new Error('Este navegador no puede descomprimir el adjunto (DecompressionStream).');
+    }
+    const dv = new DataView(body.buffer, body.byteOffset, body.byteLength);
+    let o = 0;
+    const need = function (n) { if (o + n > body.length) throw new Error('Carga útil corrupta'); };
+    need(2); const nameLen = dv.getUint16(o, false); o += 2;
+    need(nameLen); const name = dec.decode(body.subarray(o, o + nameLen)); o += nameLen;
+    need(1); const mimeLen = body[o++];
+    need(mimeLen); const mime = dec.decode(body.subarray(o, o + mimeLen)); o += mimeLen;
+    need(4); const textLen = dv.getUint32(o, false); o += 4;
+    need(textLen); const text = dec.decode(body.subarray(o, o + textLen)); o += textLen;
+    return { name: name, mime: mime, text: text, bytes: body.slice(o) };
+  }
+
+  /** Lado mínimo de portadora cuadrada para `bytes` bytes ocultos. */
+  function sideForBytes(bytes) {
+    return Math.max(CARRIER_SIZE, Math.ceil(Math.sqrt((bytes * 8) / 3) * 1.01));
+  }
+
+  /** Nombre seguro para descargar (el nombre viene del emisor: no se confía en él). */
+  function safeFileName(name) {
+    const clean = String(name || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+/, '').trim();
+    return clean.slice(0, 150) || 'archivo_recuperado';
   }
 
   /* ------------------------------------------------------------------ */
@@ -196,8 +284,12 @@
     };
   }
 
-  function drawGenerativeArt(ctx, seed) {
+  /** Dibuja la portadora. El arte se compone a 600 px y se escala a `size`;
+      el grano se aplica a resolución completa. */
+  function drawGenerativeArt(ctx, seed, size) {
     const S = CARRIER_SIZE;
+    const full = size || S;
+    ctx.setTransform(full / S, 0, 0, full / S, 0, 0);
     const rnd = makeRng(seed);
     const pick = function (arr) { return arr[Math.floor(rnd() * arr.length)]; };
     const palettes = [
@@ -334,7 +426,8 @@
     ctx.textAlign = 'left';
 
     // Grano: textura natural que además disimula los LSB modificados
-    const img = ctx.getImageData(0, 0, S, S);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const img = ctx.getImageData(0, 0, full, full);
     const d = img.data;
     for (let i = 0; i < d.length; i += 4) {
       const n = (rnd() - 0.5) * 14;
@@ -455,9 +548,11 @@
   /* API pura exportable (para tests en Node)                            */
   /* ------------------------------------------------------------------ */
   const DD = {
-    MAGIC: MAGIC, HEADER_LEN: HEADER_LEN, PBKDF2_ITERATIONS: PBKDF2_ITERATIONS,
+    MAGIC: MAGIC, MAGIC_FILE: MAGIC_FILE, HEADER_LEN: HEADER_LEN, PBKDF2_ITERATIONS: PBKDF2_ITERATIONS,
     deriveKey: deriveKey, encryptAndPack: encryptAndPack, parseHeader: parseHeader,
-    decryptPayload: decryptPayload, estimatePacketBytes: estimatePacketBytes,
+    decryptPayload: decryptPayload, decryptBytes: decryptBytes, estimatePacketBytes: estimatePacketBytes,
+    packFilePayload: packFilePayload, unpackFilePayload: unpackFilePayload,
+    estimateFilePacketBytes: estimateFilePacketBytes, sideForBytes: sideForBytes, safeFileName: safeFileName,
     capacityBits: capacityBits, embedBytes: embedBytes, extractBytes: extractBytes,
     makeRng: makeRng
   };
@@ -496,7 +591,11 @@
     decodeLabel: $('decodeLabel'),
     missionBox: $('missionBox'), missionDots: $('missionDots'), missionClue: $('missionClue'),
     btnMission: $('btnMission'), btnHint: $('btnHint'),
-    briefing: $('briefing'), briefCount: $('briefCount'), briefSkip: $('briefSkip'), briefNext: $('briefNext')
+    briefing: $('briefing'), briefCount: $('briefCount'), briefSkip: $('briefSkip'), briefNext: $('briefNext'),
+    txFile: $('txFile'), attachChip: $('attachChip'), attachIcon: $('attachIcon'),
+    attachName: $('attachName'), attachSize: $('attachSize'), attachRemove: $('attachRemove'),
+    rxFileCard: $('rxFileCard'), rxPreview: $('rxPreview'), rxPreviewImg: $('rxPreviewImg'),
+    rxRecName: $('rxRecName'), rxRecMeta: $('rxRecMeta'), btnSaveFile: $('btnSaveFile')
   };
 
   const state = {
@@ -513,7 +612,10 @@
     sentDirty: false,      // el mensaje cambió desde la última transmisión
     decoded: false,
     activeMission: null,   // índice de misión cargada en RX
-    missionFails: 0
+    missionFails: 0,
+    attachment: null,        // { name, mime, bytes } adjunto en TX
+    carrierKind: null,       // 'generated' | 'upload'
+    recovered: null          // { name, mime, url } archivo recuperado en RX
   };
 
   /* Almacenamiento ligero por visitante (puede fallar en modo privado) */
@@ -762,11 +864,22 @@
   /* ------------------------------------------------------------------ */
   /* 8. FLUJO TX                                                         */
   /* ------------------------------------------------------------------ */
+  function fmtBytes(n) {
+    return n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(2) + ' MB';
+  }
+
+  /** Tamaño estimado del paquete según haya o no adjunto. */
+  function payloadBytes() {
+    const a = state.attachment;
+    return a ? estimateFilePacketBytes(ui.txMessage.value, a.name, a.mime, a.bytes.length)
+      : estimatePacketBytes(ui.txMessage.value);
+  }
+
   function updateCapacity() {
-    const bytes = estimatePacketBytes(ui.txMessage.value);
-    ui.readBytes.textContent = bytes + ' B';
+    const bytes = payloadBytes();
+    ui.readBytes.textContent = fmtBytes(bytes);
     if (!state.hasCarrier) {
-      ui.capacityReadout.textContent = 'CAPACIDAD: genera o carga una portadora · paquete ≈ ' + bytes + ' B';
+      ui.capacityReadout.textContent = 'CAPACIDAD: genera o carga una portadora · paquete ≈ ' + fmtBytes(bytes);
       ui.capacityReadout.className = 'meta';
       ui.capacityFill.style.transform = 'scaleX(0)';
       return;
@@ -777,6 +890,11 @@
     ui.capacityReadout.textContent = 'CAPACIDAD: ' + bytes.toLocaleString('es-ES') + ' / ' +
       capBytes.toLocaleString('es-ES') + ' B (' + (ratio * 100).toFixed(2) + '%)';
     ui.capacityReadout.className = 'meta ' + (ratio > 1 ? 'is-bad' : ratio > 0.8 ? 'is-warn' : 'is-ok');
+    if (ratio > 1) {
+      ui.capacityReadout.textContent += state.carrierKind === 'generated'
+        ? ' · no cabe: al transmitir se creará una imagen más grande'
+        : ' · no cabe en tu foto: usa GENERAR PORTADORA (se adapta al tamaño)';
+    }
   }
 
   /** Marca cada paso como hecho / actual y adapta el texto del botón principal. */
@@ -792,14 +910,15 @@
   }
 
   function updateTxSteps() {
-    const hasMsg = ui.txMessage.value.trim().length > 0;
+    const hasMsg = ui.txMessage.value.trim().length > 0 || !!state.attachment;
     const hasKey = ui.txPassword.value.length > 0;
     const sent = !!state.lastBlob && !state.sentDirty;
+    const what = state.attachment ? (ui.txMessage.value.trim() ? 'MENSAJE + ARCHIVO' : 'ARCHIVO') : 'MENSAJE';
     setSteps(ui.txSteps, { msg: hasMsg, key: hasKey, carrier: state.hasCarrier || (hasMsg && hasKey), send: sent });
-    ui.encodeLabel.textContent = !hasMsg ? 'PASO 1 · ESCRIBE UN MENSAJE'
+    ui.encodeLabel.textContent = !hasMsg ? 'PASO 1 · ESCRIBE UN MENSAJE O ADJUNTA UN ARCHIVO'
       : !hasKey ? 'PASO 2 · PON UNA CLAVE'
-      : !state.hasCarrier ? 'ESCONDER MENSAJE (SE CREARÁ UNA IMAGEN) ▶'
-      : 'CIFRAR · ESCONDER · DESCARGAR PNG ▶';
+      : !state.hasCarrier ? 'ESCONDER ' + what + ' (SE CREARÁ UNA IMAGEN) ▶'
+      : 'CIFRAR · ESCONDER ' + what + ' · DESCARGAR PNG ▶';
     ui.btnEncode.classList.toggle('is-ready', hasMsg && hasKey);
   }
 
@@ -852,12 +971,82 @@
     if (e.key === 'Enter') { e.preventDefault(); ui.btnEncode.click(); }
   });
 
+  /* ---------- Adjuntos ---------- */
+  function fileBadge(name, mime) {
+    const ext = (String(name).split('.').pop() || '').slice(0, 4).toUpperCase();
+    if (ext && ext !== String(name).toUpperCase()) return ext;
+    return (mime.split('/')[0] || 'BIN').slice(0, 4).toUpperCase();
+  }
+
+  async function attachFile(file) {
+    if (!file) return;
+    if (file.size > MAX_FILE_BYTES) {
+      Sound.error();
+      setStatus('[ ARCHIVO DEMASIADO GRANDE · MÁXIMO ' + fmtBytes(MAX_FILE_BYTES) + ' ]', 'error');
+      root.alert('«' + file.name + '» pesa ' + fmtBytes(file.size) + '. El máximo es ' + fmtBytes(MAX_FILE_BYTES) +
+        ': por encima, la imagen resultante sería enorme. Comprímelo en un ZIP o divídelo.');
+      return;
+    }
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      state.attachment = { name: file.name || 'archivo', mime: file.type || 'application/octet-stream', bytes: bytes };
+      ui.attachName.textContent = state.attachment.name;
+      ui.attachSize.textContent = fmtBytes(bytes.length) + ' · ' + state.attachment.mime + ' · se cifrará junto al mensaje';
+      ui.attachIcon.textContent = fileBadge(state.attachment.name, state.attachment.mime);
+      ui.attachChip.hidden = false;
+      state.sentDirty = true;
+      Scope.pulse(65, bytes.length / 50);
+      Sound.confirm();
+      updateCapacity();
+      updateTxSteps();
+      setStatus('ARCHIVO ADJUNTO · ' + fmtBytes(bytes.length), 'ok');
+    } catch (err) {
+      Sound.error();
+      setStatus('[ NO SE PUDO LEER EL ARCHIVO ]', 'error');
+    }
+  }
+
+  ui.txFile.addEventListener('change', function () {
+    const f = ui.txFile.files && ui.txFile.files[0];
+    ui.txFile.value = '';
+    attachFile(f);
+  });
+  ui.attachRemove.addEventListener('click', function () {
+    state.attachment = null;
+    ui.attachChip.hidden = true;
+    state.sentDirty = true;
+    Sound.click();
+    updateCapacity();
+    updateTxSteps();
+    setStatus('ADJUNTO QUITADO', 'ok');
+  });
+
   function markCarrierReady() {
     state.hasCarrier = true;
     state.sentDirty = true;
     ui.carrierCanvas.parentElement.classList.add('has-image');
     updateCapacity();
     updateTxSteps();
+  }
+
+  /** Genera una portadora del tamaño justo para el contenido (mínimo 600×600). */
+  async function generateCarrier() {
+    const side = sideForBytes(payloadBytes());
+    if (side > MAX_CARRIER_SIDE) {
+      throw Object.assign(new Error('CAPACITY'), { code: 'CAPACITY', needed: payloadBytes() * 8, available: capacityBits(MAX_CARRIER_SIDE, MAX_CARRIER_SIDE) });
+    }
+    const ent = await fetchEntropy();
+    if (side > CARRIER_SIZE) {
+      setStatus('CREANDO PORTADORA DE ' + side + '×' + side + ' PX PARA EL ADJUNTO…', 'busy');
+      await new Promise(function (r) { setTimeout(r, 30); }); // deja pintar el estado
+    }
+    ui.carrierCanvas.width = side;
+    ui.carrierCanvas.height = side;
+    drawGenerativeArt(carrierCtx, ent.seed, side);
+    state.carrierKind = 'generated';
+    ui.entropySource.textContent = 'FUENTE DE ENTROPÍA: ' + ent.source + ' · ' + side + '×' + side + ' px';
+    markCarrierReady();
+    return side;
   }
 
   ui.btnGenerate.addEventListener('click', async function () {
@@ -867,14 +1056,9 @@
     setLed(ui.genLed, true, true);
     setStatus('SINTONIZANDO FUENTE DE ENTROPÍA…', 'busy');
     try {
-      const ent = await fetchEntropy();
-      ui.carrierCanvas.width = CARRIER_SIZE;
-      ui.carrierCanvas.height = CARRIER_SIZE;
-      drawGenerativeArt(carrierCtx, ent.seed);
-      ui.entropySource.textContent = 'FUENTE DE ENTROPÍA: ' + ent.source;
-      markCarrierReady();
+      const side = await generateCarrier();
       Sound.confirm();
-      setStatus('PORTADORA GENERADA · 600×600 PX', 'ok');
+      setStatus('PORTADORA GENERADA · ' + side + '×' + side + ' PX', 'ok');
     } catch (err) {
       Sound.error();
       setStatus('[ ERROR AL GENERAR PORTADORA ] ' + err.message, 'error');
@@ -914,6 +1098,7 @@
       carrierCtx.fillRect(0, 0, ui.carrierCanvas.width, ui.carrierCanvas.height); // aplana transparencias
       carrierCtx.drawImage(bmp, 0, 0, ui.carrierCanvas.width, ui.carrierCanvas.height);
       if (bmp.close) bmp.close();
+      state.carrierKind = 'upload';
       ui.entropySource.textContent = 'PORTADORA: ' + file.name + ' (' + ui.carrierCanvas.width + '×' + ui.carrierCanvas.height + ')';
       markCarrierReady();
       Sound.confirm();
@@ -938,24 +1123,25 @@
     if (state.busy) return;
     const message = ui.txMessage.value;
     const password = ui.txPassword.value;
-    if (!message.trim()) { Sound.error(); setStatus('[ ERROR: MENSAJE VACÍO ]', 'error'); ui.txMessage.focus(); return; }
+    const att = state.attachment;
+    if (!message.trim() && !att) { Sound.error(); setStatus('[ ESCRIBE UN MENSAJE O ADJUNTA UN ARCHIVO ]', 'error'); ui.txMessage.focus(); return; }
     if (!password) { Sound.error(); setStatus('[ ERROR: FALTA LA CLAVE DE CIFRADO ]', 'error'); ui.txPassword.focus(); return; }
 
     state.busy = true;
     ui.btnEncode.disabled = true;
     setLed(ui.txLed, true, true);
     try {
-      if (!state.hasCarrier) {
-        setStatus('SIN PORTADORA · GENERANDO UNA AUTOMÁTICAMENTE…', 'busy');
-        const ent = await fetchEntropy();
-        ui.carrierCanvas.width = CARRIER_SIZE; ui.carrierCanvas.height = CARRIER_SIZE;
-        drawGenerativeArt(carrierCtx, ent.seed);
-        ui.entropySource.textContent = 'FUENTE DE ENTROPÍA: ' + ent.source;
-        markCarrierReady();
+      const needBits = payloadBytes() * 8;
+      const tooSmall = state.hasCarrier && capacityBits(ui.carrierCanvas.width, ui.carrierCanvas.height) < needBits;
+      if (!state.hasCarrier || (tooSmall && state.carrierKind === 'generated')) {
+        setStatus(tooSmall ? 'EL CONTENIDO NO CABE · AMPLIANDO PORTADORA…' : 'SIN PORTADORA · GENERANDO UNA AUTOMÁTICAMENTE…', 'busy');
+        await generateCarrier();
       }
 
       setStatus('DERIVANDO CLAVE (PBKDF2 · 100.000 ITERACIONES)…', 'busy');
-      const packet = await encryptAndPack(message, password);
+      const packet = att
+        ? await encryptAndPack(await packFilePayload(message, att.name, att.mime, att.bytes), password, MAGIC_FILE)
+        : await encryptAndPack(message, password);
 
       const W = ui.carrierCanvas.width, H = ui.carrierCanvas.height;
       const totalBits = packet.length * 8;
@@ -982,8 +1168,9 @@
       state.lastName = name;
       state.lastCanvas = out;
       state.sentDirty = false;
-      ui.txResultInfo.textContent = name + ' · ' + (blob.size / 1024).toFixed(1) + ' KB · ' +
-        packet.length + ' B ocultos. Comprueba que se descifra bien antes de enviarlo.';
+      ui.txResultInfo.textContent = name + ' · ' + W + '×' + H + ' px · ' + fmtBytes(blob.size) + ' · ' +
+        fmtBytes(packet.length) + ' ocultos' + (att ? ' (incluye «' + att.name + '»)' : '') +
+        '. Comprueba que se descifra bien antes de enviarlo.';
       ui.btnShare.hidden = !canShareFile(blob, name);
       ui.txResult.hidden = false;
       updateTxSteps();
@@ -996,8 +1183,9 @@
     } catch (err) {
       Sound.error();
       if (err.code === 'CAPACITY') {
-        const msg = 'EL MENSAJE NO CABE EN LA PORTADORA: necesita ' + Math.ceil(err.needed / 8) +
-          ' B y caben ' + Math.floor(err.available / 8) + ' B. Acorta el texto o usa una imagen más grande.';
+        const msg = 'EL CONTENIDO NO CABE: necesita ' + fmtBytes(Math.ceil(err.needed / 8)) +
+          ' y caben ' + fmtBytes(Math.floor(err.available / 8)) + '. ' +
+          (state.carrierKind === 'upload' ? 'Pulsa GENERAR PORTADORA: crea una imagen del tamaño necesario.' : 'Usa un archivo más pequeño.');
         setStatus('[ ERROR: CAPACIDAD EXCEDIDA ]', 'error');
         root.alert(msg);
       } else {
@@ -1114,6 +1302,7 @@
     state.activeMission = missionIndex;
     state.missionFails = 0;
     ui.btnHint.hidden = true;
+    clearRecovered();
     ui.rxFileInfo.textContent = 'SEÑAL: ' + label + ' · ' + imageData.width + '×' + imageData.height + ' px';
     ui.rxFileInfo.className = 'meta is-ok';
     setOutput('> SEÑAL CAPTURADA. ESCRIBE LA CLAVE Y PULSA EXTRAER.', false);
@@ -1121,6 +1310,59 @@
     Sound.click();
     Scope.scanImage(visual, null);
     updateRxSteps();
+  }
+
+  function clearRecovered() {
+    if (state.recovered && state.recovered.url) URL.revokeObjectURL(state.recovered.url);
+    state.recovered = null;
+    ui.rxFileCard.hidden = true;
+    ui.rxPreview.hidden = true;
+    ui.rxPreviewImg.removeAttribute('src');
+  }
+
+  /** Muestra el archivo descifrado. Nombre y tipo vienen del emisor: se tratan como texto. */
+  function showRecovered(file) {
+    clearRecovered();
+    const name = safeFileName(file.name);
+    const blob = new Blob([file.bytes], { type: 'application/octet-stream' });
+    const url = URL.createObjectURL(blob);
+    state.recovered = { name: name, url: url };
+    ui.rxRecName.textContent = name;
+    ui.rxRecMeta.textContent = fmtBytes(file.bytes.length) + ' · ' + (file.mime || 'desconocido') +
+      ' · ábrelo solo si confías en quien te lo envió.';
+    // Vista previa solo para imágenes raster (en <img>, sin ejecutar nada)
+    if (/^image\/(png|jpe?g|gif|webp|avif|bmp)$/.test(file.mime)) {
+      const previewUrl = URL.createObjectURL(new Blob([file.bytes], { type: file.mime }));
+      ui.rxPreviewImg.onload = ui.rxPreviewImg.onerror = function () { URL.revokeObjectURL(previewUrl); };
+      ui.rxPreviewImg.src = previewUrl;
+      ui.rxPreview.hidden = false;
+    }
+    ui.rxFileCard.hidden = false;
+  }
+
+  ui.btnSaveFile.addEventListener('click', function () {
+    if (!state.recovered) return;
+    const a = document.createElement('a');
+    a.href = state.recovered.url; a.download = state.recovered.name; a.rel = 'noopener';
+    document.body.appendChild(a); a.click(); a.remove();
+    Sound.confirm();
+    setStatus('ARCHIVO GUARDADO · ' + state.recovered.name, 'ok');
+  });
+
+  /** Comprueba si un PNG lleva una transmisión DEAD-DROP (sin descifrar). */
+  async function hasDeadDropSignal(file) {
+    try {
+      const bmp = await loadBitmap(file);
+      const c = document.createElement('canvas');
+      c.width = bmp.width; c.height = Math.min(bmp.height, 4);
+      if (bmp.width * c.height * 3 < 32) return false;
+      const cx = c.getContext('2d', { willReadFrequently: true });
+      cx.drawImage(bmp, 0, 0);
+      if (bmp.close) bmp.close();
+      const m = extractBytes(cx.getImageData(0, 0, c.width, c.height).data, 0, 4);
+      const s = String.fromCharCode(m[0], m[1], m[2], m[3]);
+      return s === MAGIC || s === MAGIC_FILE;
+    } catch (_) { return false; }
   }
 
   async function handleRxFile(file) {
@@ -1282,6 +1524,20 @@
     setDragging(false);
     const dt = e.dataTransfer;
     const f = dt && dt.files && dt.files[0];
+    if (state.mode === 'tx' && f) {
+      // En TX: un PNG con transmisión oculta se lee; cualquier otro archivo se adjunta
+      (async function () {
+        const isPng = f.type === 'image/png' || /\.png$/i.test(f.name);
+        if (isPng && await hasDeadDropSignal(f)) {
+          setMode('rx');
+          handleRxFile(f);
+          setStatus('PNG CON SEÑAL OCULTA DETECTADO · CAMBIADO A RX', 'ok');
+        } else {
+          attachFile(f);
+        }
+      })();
+      return;
+    }
     if (state.mode !== 'rx') setMode('rx');
     if (!f) {
       Sound.error();
@@ -1329,9 +1585,14 @@
 
         setStatus('CABECERA DD01 VÁLIDA · DERIVANDO CLAVE…', 'busy');
         const ciphertext = extractBytes(img.data, HEADER_LEN, parsed.length);
-        let plaintext;
+        let plaintext, recovered = null;
         try {
-          plaintext = await decryptPayload(ciphertext, password, parsed.salt, parsed.iv);
+          if (parsed.magic === MAGIC_FILE) {
+            recovered = await unpackFilePayload(await decryptBytes(ciphertext, password, parsed.salt, parsed.iv));
+            plaintext = recovered.text;
+          } else {
+            plaintext = await decryptPayload(ciphertext, password, parsed.salt, parsed.iv);
+          }
         } catch (err) {
           if (err && err.name === 'OperationError') {
             if (state.activeMission !== null) {
@@ -1346,7 +1607,11 @@
         state.decoded = true;
         updateRxSteps();
         Sound.confirm();
-        ui.btnCopy.hidden = false;
+        ui.btnCopy.hidden = !plaintext;
+        if (recovered) {
+          showRecovered(recovered);
+          if (!plaintext) plaintext = '[ SIN TEXTO ] · ARCHIVO ADJUNTO RECUPERADO ↓';
+        }
         setStatus('MENSAJE DESCIFRADO · ' + parsed.length + ' B DE CARGA ÚTIL', 'ok');
 
         const mi = state.activeMission;
@@ -1360,7 +1625,7 @@
             if (finished) { Sound.fanfare(); setStatus('★ RANGO DESBLOQUEADO: OPERADOR DD-01 ★', 'ok'); }
           });
         } else {
-          Scope.banner('✓ MENSAJE DESCIFRADO', 1800);
+          Scope.banner(recovered ? '✓ ARCHIVO RECUPERADO' : '✓ MENSAJE DESCIFRADO', 1800);
           typeOut(plaintext);
         }
       } catch (err) {

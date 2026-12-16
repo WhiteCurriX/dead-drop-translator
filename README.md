@@ -29,6 +29,14 @@ Formato binario del paquete oculto:
 [ MAGIC "DD01" (4 B) ][ SALT (16 B) ][ IV (12 B) ][ LONGITUD (4 B, Uint32 big-endian) ][ CIPHERTEXT + TAG ]
 ```
 
+**Archivos adjuntos (`DD02`).** Si adjuntas un archivo, el MAGIC pasa a `"DD02"` y lo que se cifra es:
+
+```
+[ FLAGS (1 B, bit0 = gzip) ] + [ NAME_LEN (2) ][ NOMBRE ][ MIME_LEN (1) ][ MIME ][ TEXT_LEN (4) ][ TEXTO ][ BYTES DEL ARCHIVO ]
+```
+
+El nombre y el tipo del archivo también van cifrados. Si comprimir con gzip ahorra más de un 5 %, se comprime (útil para TXT, CSV, PDF de texto…). Máximo 3 MB por archivo; la portadora generada crece sola (hasta 4096×4096) para que quepa.
+
 - Los bytes se escriben MSB primero, un bit por canal: `(byte & 0xFE) | bit`.
 - Capacidad: `ancho × alto × 3` bits. Una portadora de 600×600 admite ~135 000 bytes.
 - Forzar `alpha = 255` evita que el navegador premultiplique el color y destruya los LSB.
@@ -41,9 +49,9 @@ Formato binario del paquete oculto:
 **Enviar siempre como ARCHIVO / DOCUMENTO sin compresión.** WhatsApp, Telegram (como foto), Instagram, X, etc. recomprimen o convierten a JPEG/WebP y eso **borra los bits ocultos**. Tampoco edites, recortes ni redimensiones el PNG.
 
 ### Uso
-1. **TX:** escribe el mensaje → introduce la clave → pulsa **GENERAR PORTADORA** (o carga una imagen propia) → **CIFRAR · INYECTAR · DESCARGAR PNG**. Se descarga `deaddrop_carrier_[timestamp].png`.
+1. **TX:** escribe el mensaje y/o adjunta un archivo (botón o arrastrándolo) → introduce la clave → pulsa **GENERAR PORTADORA** (o carga una imagen propia) → **CIFRAR · INYECTAR · DESCARGAR PNG**. Se descarga `deaddrop_carrier_[timestamp].png`.
 2. Envía el PNG **como documento**. Comparte la clave por otro canal.
-3. **RX:** activa el interruptor → suelta el PNG en el osciloscopio (o púlsalo para elegirlo) → introduce la clave → **EXTRAER · DESCIFRAR** → **[ COPIAR MENSAJE ]**.
+3. **RX:** activa el interruptor → suelta el PNG en el osciloscopio (o púlsalo para elegirlo) → introduce la clave → **EXTRAER · DESCIFRAR** → **[ COPIAR MENSAJE ]** y, si había adjunto, **GUARDAR ARCHIVO**.
 
 ### Operación Entrenamiento
 En modo RX hay un minijuego para aprender a usar la consola: la Central te manda 3 transmisiones interceptadas y tienes que descubrir cada clave con una pista. Si fallas, aparece una pista extra. Al completar las tres se desbloquea el rango **OPERADOR DD-01**. El progreso se guarda en tu navegador.
@@ -75,6 +83,7 @@ No backend, no npm dependencies, no bundlers, no CDNs. Everything runs in your b
 - **Encryption:** AES-256-GCM, random 12-byte IV per message, 128-bit auth tag.
 - **Steganography:** LSB of the R, G, B channels (3 bits/pixel); alpha forced to 255 to avoid browser premultiplication.
 - **Packet:** `"DD01" (4) | salt (16) | IV (12) | length (4, Uint32 BE) | ciphertext+tag`.
+- **File attachments (`DD02`):** any file up to 3 MB (PDF, ZIP, audio, images…) can be hidden along with an optional message. File name and MIME type are encrypted too; the payload is gzip-compressed when it helps, and the generated carrier grows (up to 4096×4096) to fit it.
 - **Entropy:** random.org (1.5 s `AbortController` timeout, silent fallback to `crypto.getRandomValues()`) only seeds the carrier artwork; salt and IV always come from `crypto.getRandomValues()`.
 
 ### Compression warning

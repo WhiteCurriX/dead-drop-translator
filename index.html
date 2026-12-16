@@ -90,16 +90,26 @@
       <h2 class="panel__title" id="txTitle"><span class="led led--amber is-on" aria-hidden="true"></span> CANAL DE TRANSMISIÓN</h2>
 
       <ol class="steps" id="txSteps" aria-label="Progreso de la transmisión">
-        <li data-step="msg"><span class="led" aria-hidden="true"></span><b>1</b> MENSAJE</li>
+        <li data-step="msg"><span class="led" aria-hidden="true"></span><b>1</b> CONTENIDO</li>
         <li data-step="key"><span class="led" aria-hidden="true"></span><b>2</b> CLAVE</li>
         <li data-step="carrier"><span class="led" aria-hidden="true"></span><b>3</b> PORTADORA</li>
         <li data-step="send"><span class="led" aria-hidden="true"></span><b>4</b> ENVIAR</li>
       </ol>
 
       <div class="field">
-        <label for="txMessage" class="field__label"><b>1</b> ESCRIBE EL MENSAJE SECRETO</label>
+        <label for="txMessage" class="field__label"><b>1</b> ESCRIBE UN MENSAJE Y/O ADJUNTA UN ARCHIVO</label>
         <textarea id="txMessage" class="input input--area" rows="4" maxlength="20000"
                   placeholder="Ej.: El paquete está bajo el tercer banco del parque…" spellcheck="false" autocomplete="off"></textarea>
+
+        <div class="attach" id="attachBox">
+          <label class="hw-btn attach__btn" for="txFile" id="txFileLabel">＋ ADJUNTAR ARCHIVO <span class="field__hint">PDF, ZIP, audio, foto… · máx. 3 MB</span></label>
+          <input type="file" id="txFile" class="visually-hidden">
+          <div class="attach__chip" id="attachChip" hidden>
+            <span class="attach__icon" id="attachIcon" aria-hidden="true">▤</span>
+            <span class="attach__meta"><b id="attachName"></b><small id="attachSize"></small></span>
+            <button type="button" class="hw-btn hw-btn--icon" id="attachRemove" aria-label="Quitar el archivo adjunto">✕</button>
+          </div>
+        </div>
       </div>
 
       <div class="field">
@@ -194,6 +204,18 @@
         </div>
         <pre class="terminal__body" id="rxOutput">&gt; ESPERANDO SEÑAL…</pre>
       </div>
+
+      <div class="filecard" id="rxFileCard" hidden>
+        <div class="filecard__preview" id="rxPreview" hidden>
+          <img id="rxPreviewImg" alt="Vista previa del archivo recuperado">
+        </div>
+        <div class="filecard__body">
+          <p class="result__title"><span class="led led--green is-on" aria-hidden="true"></span> ARCHIVO RECUPERADO</p>
+          <p class="filecard__name" id="rxRecName"></p>
+          <p class="meta" id="rxRecMeta"></p>
+          <button type="button" class="hw-btn hw-btn--primary" id="btnSaveFile">↓ GUARDAR ARCHIVO</button>
+        </div>
+      </div>
     </section>
 
     <!-- ===== BARRA DE ESTADO ===== -->
@@ -216,7 +238,7 @@
     <section class="briefing__slide" data-slide="1" hidden>
       <h3>MODO TX · ENVIAR</h3>
       <ol>
-        <li>Escribe el mensaje.</li>
+        <li>Escribe el mensaje y/o adjunta un archivo (PDF, ZIP, audio, foto…).</li>
         <li>Inventa una clave. Se refuerza con <b>100.000 iteraciones PBKDF2</b> y se cifra con AES-256.</li>
         <li>Genera una imagen o usa una foto tuya.</li>
         <li>Pulsa el botón grande y manda el PNG <b>como archivo</b> (nunca como foto).</li>
