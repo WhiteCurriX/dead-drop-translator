@@ -401,6 +401,20 @@ body[data-mode="rx"] .scope__drop { display: flex; }
 .status.is-error .status__line { color: var(--alert); }
 .status.is-ok .status__line { color: var(--signal); }
 
+/* ---------- Arrastrar archivo sobre toda la página ---------- */
+body::after {
+  content: "▼ SUELTA EL PNG PARA INTERCEPTARLO ▼";
+  position: fixed; inset: 12px; z-index: 200;
+  display: grid; place-items: center; text-align: center; padding: var(--space-4);
+  font-size: var(--text-lg); font-weight: 800; letter-spacing: 0.12em; color: var(--signal);
+  text-shadow: 0 0 12px rgba(0,255,102,0.7);
+  background: rgba(2,8,5,0.88);
+  border: 3px dashed var(--signal); border-radius: var(--radius-lg);
+  opacity: 0; pointer-events: none;
+  transition: opacity 120ms ease;
+}
+body.is-dragging::after { opacity: 1; }
+
 /* ---------- Cabecera: acciones y rango ---------- */
 .header__actions { display: flex; gap: var(--space-2); flex: none; flex-wrap: wrap; justify-content: flex-end; }
 .badge {

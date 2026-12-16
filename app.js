@@ -1253,24 +1253,44 @@
     handleRxFile(f);
   });
 
-  ['dragenter', 'dragover'].forEach(function (ev) {
-    ui.dropZone.addEventListener(ev, function (e) {
-      e.preventDefault();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
-      ui.dropZone.classList.add('is-dragover');
-    });
-  });
-  ['dragleave', 'drop'].forEach(function (ev) {
-    ui.dropZone.addEventListener(ev, function () { ui.dropZone.classList.remove('is-dragover'); });
-  });
-  ui.dropZone.addEventListener('drop', function (e) {
+  /* Soltar un PNG en CUALQUIER parte de la página, en cualquier modo:
+     cambia a RX y lo carga. Una capa a pantalla completa avisa al arrastrar. */
+  let dragDepth = 0;
+  function isFileDrag(e) {
+    const types = e.dataTransfer && e.dataTransfer.types;
+    return !!types && Array.prototype.indexOf.call(types, 'Files') !== -1;
+  }
+  function setDragging(on) {
+    ui.body.classList.toggle('is-dragging', on);
+    ui.dropZone.classList.toggle('is-dragover', on);
+  }
+  root.addEventListener('dragenter', function (e) {
     e.preventDefault();
-    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-    handleRxFile(f);
+    if (isFileDrag(e)) { dragDepth++; setDragging(true); }
   });
-  // Evita que soltar fuera de la zona abra la imagen en la pestaña
-  ['dragover', 'drop'].forEach(function (ev) {
-    root.addEventListener(ev, function (e) { if (!ui.dropZone.contains(e.target)) e.preventDefault(); });
+  root.addEventListener('dragover', function (e) {
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+  });
+  root.addEventListener('dragleave', function () {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) setDragging(false);
+  });
+  root.addEventListener('drop', function (e) {
+    e.preventDefault();
+    dragDepth = 0;
+    setDragging(false);
+    const dt = e.dataTransfer;
+    const f = dt && dt.files && dt.files[0];
+    if (state.mode !== 'rx') setMode('rx');
+    if (!f) {
+      Sound.error();
+      ui.rxFileInfo.textContent = 'No llegó ningún archivo. Arrastra el PNG desde una carpeta (no desde otra web ni desde un chat), o toca el osciloscopio para elegirlo.';
+      ui.rxFileInfo.className = 'meta is-bad';
+      setStatus('[ NO SE RECIBIÓ NINGÚN ARCHIVO ]', 'error');
+      return;
+    }
+    handleRxFile(f);
   });
 
   function rxFail(msg) {
