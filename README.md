@@ -45,6 +45,9 @@ Formato binario del paquete oculto:
 2. Envía el PNG **como documento**. Comparte la clave por otro canal.
 3. **RX:** activa el interruptor → suelta el PNG en el osciloscopio (o púlsalo para elegirlo) → introduce la clave → **EXTRAER · DESCIFRAR** → **[ COPIAR MENSAJE ]**.
 
+### Operación Entrenamiento
+En modo RX hay un minijuego para aprender a usar la consola: la Central te manda 3 transmisiones interceptadas y tienes que descubrir cada clave con una pista. Si fallas, aparece una pista extra. Al completar las tres se desbloquea el rango **OPERADOR DD-01**. El progreso se guarda en tu navegador.
+
 ### Ejecutar en local
 Web Crypto necesita un contexto seguro (HTTPS o `localhost`):
 ```bash

@@ -422,6 +422,22 @@
       osc.connect(lp).connect(g).connect(ac.destination);
       osc.start(t); lfo.start(t); osc.stop(t + 0.52); lfo.stop(t + 0.52);
     },
+    /** Fanfarria corta de misión cumplida (arpegio). */
+    fanfare: function () {
+      const ac = this.ensure(); if (!ac) return;
+      const t = ac.currentTime;
+      [523.25, 659.25, 783.99, 1046.5].forEach(function (f, i) {
+        const at = t + i * 0.11;
+        const osc = ac.createOscillator(); osc.type = 'square'; osc.frequency.value = f;
+        const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2200;
+        const g = ac.createGain();
+        g.gain.setValueAtTime(0.0001, at);
+        g.gain.exponentialRampToValueAtTime(0.12, at + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0001, at + (i === 3 ? 0.5 : 0.14));
+        osc.connect(lp).connect(g).connect(ac.destination);
+        osc.start(at); osc.stop(at + 0.55);
+      });
+    },
     /** Tick muy suave al teclear (telégrafo). */
     tick: function (freq) {
       const ac = this.ensure(); if (!ac) return;
@@ -471,7 +487,16 @@
     btnEncode: $('btnEncode'), txLed: $('txLed'),
     rxFileInfo: $('rxFileInfo'), rxPassword: $('rxPassword'), btnDecode: $('btnDecode'), rxLed: $('rxLed'),
     rxOutput: $('rxOutput'), btnCopy: $('btnCopy'),
-    statusLed: $('statusLed'), statusLine: $('statusLine')
+    statusLed: $('statusLed'), statusLine: $('statusLine'),
+    btnHelp: $('btnHelp'), rankBadge: $('rankBadge'),
+    txSteps: $('txSteps'), rxSteps: $('rxSteps'),
+    keyFill: $('keyFill'), keyStrength: $('keyStrength'), encodeLabel: $('encodeLabel'),
+    txResult: $('txResult'), txResultInfo: $('txResultInfo'),
+    btnShare: $('btnShare'), btnRedownload: $('btnRedownload'), btnTryRx: $('btnTryRx'),
+    decodeLabel: $('decodeLabel'),
+    missionBox: $('missionBox'), missionDots: $('missionDots'), missionClue: $('missionClue'),
+    btnMission: $('btnMission'), btnHint: $('btnHint'),
+    briefing: $('briefing'), briefCount: $('briefCount'), briefSkip: $('briefSkip'), briefNext: $('briefNext')
   };
 
   const state = {
@@ -481,7 +506,20 @@
     rxBitmap: null,
     busy: false,
     lastPlaintext: '',
-    typingTimer: null
+    typingTimer: null,
+    lastBlob: null,
+    lastName: '',
+    lastCanvas: null,
+    sentDirty: false,      // el mensaje cambió desde la última transmisión
+    decoded: false,
+    activeMission: null,   // índice de misión cargada en RX
+    missionFails: 0
+  };
+
+  /* Almacenamiento ligero por visitante (puede fallar en modo privado) */
+  const store = {
+    get: function (k) { try { return root.localStorage.getItem(k); } catch (_) { return null; } },
+    set: function (k, v) { try { root.localStorage.setItem(k, v); } catch (_) { /* sin persistencia */ } }
   };
 
   const carrierCtx = ui.carrierCanvas.getContext('2d', { willReadFrequently: true });
@@ -516,8 +554,10 @@
     Scope.reset();
     Sound.click();
     setStatus(mode === 'tx'
-      ? 'MODO TX · ESCRIBE, CIFRA E INYECTA EN UNA PORTADORA'
-      : 'MODO RX · SUELTA UN PNG INTERCEPTADO EN EL OSCILOSCOPIO');
+      ? 'MODO TX · SIGUE LOS PASOS 1 → 4 PARA ESCONDER TU MENSAJE'
+      : 'MODO RX · TOCA EL OSCILOSCOPIO PARA CARGAR UN PNG, O PRUEBA LA OPERACIÓN ENTRENAMIENTO');
+    updateTxSteps();
+    updateRxSteps();
   }
 
   ui.modeSwitch.addEventListener('click', function () { setMode(state.mode === 'tx' ? 'rx' : 'tx'); });
@@ -632,10 +672,33 @@
       }
     }
 
+    let banner = null; // { text, until, color }
+
+    function drawBanner(t) {
+      if (!banner || t > banner.until) { banner = null; return; }
+      const size = Math.max(14, Math.min(28, w / 18));
+      ctx.font = '700 ' + size + 'px "JetBrains Mono", "Courier New", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const blink = Math.floor(t / 280) % 2 === 0 || reducedMotion.matches;
+      ctx.fillStyle = 'rgba(2,6,4,0.75)';
+      const tw = ctx.measureText(banner.text).width + 32;
+      ctx.fillRect((w - tw) / 2, h / 2 - size, tw, size * 2);
+      if (blink) {
+        ctx.fillStyle = banner.color;
+        ctx.shadowColor = banner.color; ctx.shadowBlur = 14;
+        ctx.fillText(banner.text, w / 2, h / 2);
+        ctx.shadowBlur = 0;
+      }
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+    }
+
     function draw(t) {
       ctx.clearRect(0, 0, w, h);
       grid();
       if (scan) drawScan(t); else wave(t);
+      drawBanner(t);
     }
 
     function loop(t) {
@@ -679,7 +742,14 @@
         ampTarget = Math.min(1, ampTarget + (reduced ? 0.15 : 0.45));
         freqTarget = 1.5 + ((charCode || 32) % 64) / 6 + Math.min(4, length / 120);
       },
-      reset: function () { scan = null; ampTarget = 0.08; freqTarget = 2; },
+      reset: function () { scan = null; banner = null; ampTarget = 0.08; freqTarget = 2; },
+      /** Rótulo parpadeante centrado en la pantalla CRT. */
+      banner: function (text, ms, color) {
+        banner = { text: text, until: performance.now() + (ms || 2500), color: color || '#00ff66' };
+        ampTarget = 1; freqTarget = 6;
+        start();
+        if (!running) draw(performance.now());
+      },
       scanImage: function (bitmap, onDone) {
         const duration = reducedMotion.matches ? 1 : 1100;
         scan = { start: performance.now(), duration: duration, bitmap: bitmap, onDone: onDone };
@@ -709,6 +779,58 @@
     ui.capacityReadout.className = 'meta ' + (ratio > 1 ? 'is-bad' : ratio > 0.8 ? 'is-warn' : 'is-ok');
   }
 
+  /** Marca cada paso como hecho / actual y adapta el texto del botón principal. */
+  function setSteps(list, done) {
+    let currentSet = false;
+    list.querySelectorAll('li').forEach(function (li) {
+      const ok = !!done[li.dataset.step];
+      li.classList.toggle('is-done', ok);
+      const isCurrent = !ok && !currentSet;
+      li.classList.toggle('is-current', isCurrent);
+      if (isCurrent) currentSet = true;
+    });
+  }
+
+  function updateTxSteps() {
+    const hasMsg = ui.txMessage.value.trim().length > 0;
+    const hasKey = ui.txPassword.value.length > 0;
+    const sent = !!state.lastBlob && !state.sentDirty;
+    setSteps(ui.txSteps, { msg: hasMsg, key: hasKey, carrier: state.hasCarrier || (hasMsg && hasKey), send: sent });
+    ui.encodeLabel.textContent = !hasMsg ? 'PASO 1 · ESCRIBE UN MENSAJE'
+      : !hasKey ? 'PASO 2 · PON UNA CLAVE'
+      : !state.hasCarrier ? 'ESCONDER MENSAJE (SE CREARÁ UNA IMAGEN) ▶'
+      : 'CIFRAR · ESCONDER · DESCARGAR PNG ▶';
+    ui.btnEncode.classList.toggle('is-ready', hasMsg && hasKey);
+  }
+
+  /** Estimación de entropía de la clave → texto y medidor. */
+  function updateKeyStrength() {
+    const p = ui.txPassword.value;
+    const meter = ui.keyFill.parentElement;
+    if (!p) {
+      ui.keyStrength.textContent = 'FUERZA DE LA CLAVE: —';
+      ui.keyStrength.className = 'meta';
+      ui.keyFill.style.transform = 'scaleX(0)';
+      meter.classList.remove('is-mid', 'is-strong');
+      return;
+    }
+    let pool = 0;
+    if (/[a-zñ]/.test(p)) pool += 27;
+    if (/[A-ZÑ]/.test(p)) pool += 27;
+    if (/[0-9]/.test(p)) pool += 10;
+    if (/[^a-zA-ZñÑ0-9]/.test(p)) pool += 33;
+    const bits = Math.round(Array.from(p).length * Math.log2(Math.max(pool, 2)));
+    const levels = bits < 30 ? ['DÉBIL · SE ROMPE EN UN RATO', 'is-bad', '']
+      : bits < 50 ? ['ACEPTABLE · AÑADE MÁS PALABRAS', 'is-warn', 'is-mid']
+      : bits < 75 ? ['FUERTE', 'is-ok', 'is-strong']
+      : ['NIVEL KGB · IMPENETRABLE', 'is-ok', 'is-strong'];
+    ui.keyStrength.textContent = 'FUERZA DE LA CLAVE: ' + levels[0] + ' (~' + bits + ' bits)';
+    ui.keyStrength.className = 'meta ' + levels[1];
+    meter.classList.remove('is-mid', 'is-strong');
+    if (levels[2]) meter.classList.add(levels[2]);
+    ui.keyFill.style.transform = 'scaleX(' + Math.min(1, bits / 90).toFixed(3) + ')';
+  }
+
   let lastTick = 0;
   ui.txMessage.addEventListener('input', function (e) {
     const v = ui.txMessage.value;
@@ -716,13 +838,26 @@
     Scope.pulse(ch, v.length);
     const now = performance.now();
     if (now - lastTick > 45) { Sound.tick(600 + ((ch || 0) % 32) * 25); lastTick = now; }
+    state.sentDirty = true;
     updateCapacity();
+    updateTxSteps();
+  });
+
+  ui.txPassword.addEventListener('input', function () {
+    state.sentDirty = true;
+    updateKeyStrength();
+    updateTxSteps();
+  });
+  ui.txPassword.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); ui.btnEncode.click(); }
   });
 
   function markCarrierReady() {
     state.hasCarrier = true;
+    state.sentDirty = true;
     ui.carrierCanvas.parentElement.classList.add('has-image');
     updateCapacity();
+    updateTxSteps();
   }
 
   ui.btnGenerate.addEventListener('click', async function () {
@@ -840,11 +975,24 @@
       const blob = await new Promise(function (resolve, reject) {
         out.toBlob(function (b) { b ? resolve(b) : reject(new Error('toBlob falló')); }, 'image/png');
       });
-      downloadBlob(blob, 'deaddrop_carrier_' + Date.now() + '.png');
+      const name = 'deaddrop_carrier_' + Date.now() + '.png';
+      downloadBlob(blob, name);
+
+      state.lastBlob = blob;
+      state.lastName = name;
+      state.lastCanvas = out;
+      state.sentDirty = false;
+      ui.txResultInfo.textContent = name + ' · ' + (blob.size / 1024).toFixed(1) + ' KB · ' +
+        packet.length + ' B ocultos. Comprueba que se descifra bien antes de enviarlo.';
+      ui.btnShare.hidden = !canShareFile(blob, name);
+      ui.txResult.hidden = false;
+      updateTxSteps();
 
       Sound.confirm();
       flashPress(ui.btnEncode);
+      Scope.banner('◆ TRANSMISIÓN LISTA ◆', 2200, '#ffb000');
       setStatus('TRANSMISIÓN LISTA · PNG DESCARGADO (' + (blob.size / 1024).toFixed(1) + ' KB) · ENVÍALO COMO ARCHIVO', 'ok');
+      ui.txResult.scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth', block: 'nearest' });
     } catch (err) {
       Sound.error();
       if (err.code === 'CAPACITY') {
@@ -862,6 +1010,45 @@
     }
   });
 
+  function makeFile(blob, name) {
+    try { return new File([blob], name, { type: 'image/png' }); } catch (_) { return null; }
+  }
+  function canShareFile(blob, name) {
+    const f = makeFile(blob, name);
+    return !!(f && navigator.canShare && navigator.share && navigator.canShare({ files: [f] }));
+  }
+
+  ui.btnShare.addEventListener('click', async function () {
+    if (!state.lastBlob) return;
+    const f = makeFile(state.lastBlob, state.lastName);
+    try {
+      await navigator.share({
+        files: [f],
+        title: 'Transmisión DEAD-DROP',
+        text: 'Ábrelo en modo RX: https://whitecurrix.github.io/dead-drop-translator/ (la clave te la doy por otro lado)'
+      });
+      setStatus('ENVIADO · RECUERDA: COMO ARCHIVO/DOCUMENTO, NO COMO FOTO', 'ok');
+    } catch (err) {
+      if (err && err.name !== 'AbortError') setStatus('[ NO SE PUDO COMPARTIR · USA «DESCARGAR OTRA VEZ» ]', 'error');
+    }
+  });
+
+  ui.btnRedownload.addEventListener('click', function () {
+    if (state.lastBlob) { downloadBlob(state.lastBlob, state.lastName); Sound.click(); }
+  });
+
+  /** Lleva la imagen recién creada al modo RX para comprobar que se descifra. */
+  ui.btnTryRx.addEventListener('click', function () {
+    if (!state.lastCanvas) return;
+    const c = state.lastCanvas;
+    const data = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c.width, c.height);
+    setMode('rx');
+    loadRxSource(data, c, state.lastName + ' (recién creado)', null);
+    ui.rxPassword.value = '';
+    ui.rxPassword.focus();
+    setStatus('PRUEBA DE RECEPCIÓN · ESCRIBE LA MISMA CLAVE Y DESCIFRA', 'ok');
+  });
+
   /* ------------------------------------------------------------------ */
   /* 9. FLUJO RX                                                         */
   /* ------------------------------------------------------------------ */
@@ -872,33 +1059,75 @@
     ui.rxOutput.textContent = text;
   }
 
-  /** Efecto teletipo; respeta prefers-reduced-motion. */
-  function typeOut(text) {
+  /** Efecto teletipo con tic de telégrafo; respeta prefers-reduced-motion. */
+  function typeOut(text, onDone) {
     clearTimeout(state.typingTimer);
     ui.rxOutput.classList.remove('is-error');
     const prefix = '> ';
     if (reducedMotion.matches || text.length > 4000) {
       ui.rxOutput.textContent = prefix + text;
+      if (onDone) onDone();
       return;
     }
     ui.rxOutput.textContent = prefix;
     ui.rxOutput.classList.add('is-typing');
     const chars = Array.from(text);
     const perTick = Math.max(1, Math.ceil(chars.length / 220));
-    let i = 0;
+    let i = 0, n = 0;
     (function step() {
-      ui.rxOutput.textContent += chars.slice(i, i + perTick).join('');
+      const chunk = chars.slice(i, i + perTick).join('');
+      ui.rxOutput.textContent += chunk;
+      if (n++ % 2 === 0 && chunk.trim()) Sound.tick(1100 + (chunk.charCodeAt(0) % 12) * 40);
       i += perTick;
-      if (i < chars.length) state.typingTimer = setTimeout(step, 18);
-      else ui.rxOutput.classList.remove('is-typing');
+      if (i < chars.length) state.typingTimer = setTimeout(step, 22);
+      else { ui.rxOutput.classList.remove('is-typing'); if (onDone) onDone(); }
     })();
+  }
+
+  function updateRxSteps() {
+    const hasFile = !!state.rxImageData;
+    const hasKey = ui.rxPassword.value.length > 0;
+    setSteps(ui.rxSteps, { file: hasFile, key: hasKey, read: state.decoded });
+    ui.decodeLabel.textContent = !hasFile ? 'PASO 1 · CARGA UN PNG (TOCA EL OSCILOSCOPIO)'
+      : !hasKey ? 'PASO 2 · ESCRIBE LA CLAVE'
+      : 'EXTRAER · DESCIFRAR ▶';
+    ui.btnDecode.disabled = !hasFile || state.busy;
+  }
+
+  ui.rxPassword.addEventListener('input', updateRxSteps);
+  ui.rxPassword.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); if (!ui.btnDecode.disabled) ui.btnDecode.click(); }
+  });
+
+  /**
+   * Carga una imagen en el receptor (archivo, imagen recién creada o misión).
+   * @param {ImageData} imageData  píxeles a analizar
+   * @param {CanvasImageSource} visual  lo que se dibuja en el escáner
+   * @param {string} label  descripción para el usuario
+   * @param {number|null} missionIndex  misión asociada o null
+   */
+  function loadRxSource(imageData, visual, label, missionIndex) {
+    if (state.rxBitmap && state.rxBitmap.close && state.rxBitmap !== visual) state.rxBitmap.close();
+    state.rxImageData = imageData;
+    state.rxBitmap = visual;
+    state.decoded = false;
+    state.activeMission = missionIndex;
+    state.missionFails = 0;
+    ui.btnHint.hidden = true;
+    ui.rxFileInfo.textContent = 'SEÑAL: ' + label + ' · ' + imageData.width + '×' + imageData.height + ' px';
+    ui.rxFileInfo.className = 'meta is-ok';
+    setOutput('> SEÑAL CAPTURADA. ESCRIBE LA CLAVE Y PULSA EXTRAER.', false);
+    ui.btnCopy.hidden = true;
+    Sound.click();
+    Scope.scanImage(visual, null);
+    updateRxSteps();
   }
 
   async function handleRxFile(file) {
     if (!file) return;
     if (file.type && file.type !== 'image/png') {
       Sound.error();
-      ui.rxFileInfo.textContent = 'ARCHIVO: ' + file.name + ' — no es PNG. JPEG/WebP destruyen los LSB.';
+      ui.rxFileInfo.textContent = 'ARCHIVO: ' + file.name + ' — no es PNG. JPEG/WebP destruyen los bits ocultos.';
       ui.rxFileInfo.className = 'meta is-bad';
       setStatus('[ ERROR: FORMATO NO SOPORTADO · SOLO PNG ]', 'error');
       return;
@@ -909,22 +1138,114 @@
       c.width = bmp.width; c.height = bmp.height;
       const cx = c.getContext('2d', { willReadFrequently: true });
       cx.drawImage(bmp, 0, 0);
-      state.rxImageData = cx.getImageData(0, 0, c.width, c.height);
-      if (state.rxBitmap && state.rxBitmap.close) state.rxBitmap.close();
-      state.rxBitmap = bmp;
-      ui.rxFileInfo.textContent = 'ARCHIVO: ' + file.name + ' · ' + c.width + '×' + c.height + ' px · ' + (file.size / 1024).toFixed(1) + ' KB';
-      ui.rxFileInfo.className = 'meta is-ok';
-      ui.btnDecode.disabled = false;
-      setOutput('> SEÑAL CAPTURADA. INTRODUCE LA CLAVE Y PULSA EXTRAER.', false);
-      ui.btnCopy.hidden = true;
-      Sound.click();
-      setStatus('PNG CARGADO · LISTO PARA EXTRAER', 'ok');
-      Scope.scanImage(bmp, null);
+      loadRxSource(cx.getImageData(0, 0, c.width, c.height), bmp,
+        file.name + ' · ' + (file.size / 1024).toFixed(1) + ' KB', null);
+      setStatus('PNG CARGADO · AHORA ESCRIBE LA CLAVE', 'ok');
+      ui.rxPassword.focus();
     } catch (err) {
       Sound.error();
       setStatus('[ ERROR: NO SE PUDO LEER EL ARCHIVO ]', 'error');
     }
   }
+
+  /* ---------- Operación Entrenamiento ---------- */
+  const MISSIONS = [
+    {
+      code: 'TRANSMISIÓN 01 // «GIRALDA»',
+      password: 'sevilla',
+      clue: 'La Central avisa: <em>«la clave es la ciudad de la Giralda»</em>. Escríbela en minúsculas.',
+      hint: 'Siete letras, empieza por S y tiene río Guadalquivir.',
+      message: 'AQUÍ CENTRAL. Si lees esto, ya sabes vaciar un buzón muerto. ' +
+        'Para la siguiente transmisión, la clave es el número de iteraciones PBKDF2 que usa esta consola para reforzar las claves (solo cifras). ' +
+        'Lo encontrarás en el briefing, botón «? BRIEFING» arriba.'
+    },
+    {
+      code: 'TRANSMISIÓN 02 // «PBKDF2»',
+      password: '100000',
+      clue: 'Clave: <em>el número de iteraciones PBKDF2 de esta consola</em>, solo cifras. Está en el briefing (botón «? BRIEFING»).',
+      hint: 'Cien mil, escrito sin puntos: un 1 y cinco ceros.',
+      message: 'CORRECTO, AGENTE. Esas 100.000 vueltas hacen que probar contraseñas a lo bruto sea lentísimo: cada intento cuesta trabajo de verdad. ' +
+        'Última prueba: la clave es el color del LED de alerta de esta consola, en inglés.'
+    },
+    {
+      code: 'TRANSMISIÓN 03 // «ALERTA»',
+      password: 'red',
+      clue: 'Clave: <em>el color del LED de alerta de la consola, en inglés</em>. Fíjate en lo que se enciende cuando algo falla.',
+      hint: 'Tres letras. Es el color del «ACCESO DENEGADO».',
+      message: 'MISIÓN COMPLETADA. Has interceptado y descifrado tres transmisiones de la Central. ' +
+        'Rango desbloqueado: OPERADOR DD-01. Ahora te toca a ti: cambia a TX, esconde tu propio mensaje y mándaselo como archivo a alguien de confianza. ' +
+        'La clave, siempre por otro canal. Corto y cierro.'
+    }
+  ];
+
+  function missionProgress() {
+    const n = parseInt(store.get('dd_mission') || '0', 10);
+    return Number.isFinite(n) ? Math.max(0, Math.min(MISSIONS.length, n)) : 0;
+  }
+
+  function renderMission() {
+    const done = missionProgress();
+    ui.missionDots.querySelectorAll('i').forEach(function (dot, i) { dot.classList.toggle('is-on', i < done); });
+    ui.missionDots.setAttribute('aria-label', 'Progreso: ' + done + ' de ' + MISSIONS.length);
+    ui.rankBadge.hidden = done < MISSIONS.length;
+    if (state.activeMission !== null && !state.decoded) {
+      ui.missionClue.innerHTML = MISSIONS[state.activeMission].clue; // texto propio, no del usuario
+      return;
+    }
+    if (done >= MISSIONS.length) {
+      ui.missionClue.textContent = 'Operación completada. Puedes repetirla cuando quieras o pasar a TX y mandar tus propias transmisiones.';
+      ui.btnMission.textContent = '↺ REPETIR ENTRENAMIENTO';
+    } else if (done === 0) {
+      ui.missionClue.textContent = '¿Primera vez? Intercepta 3 transmisiones de la Central y descubre sus claves a partir de las pistas.';
+      ui.btnMission.textContent = '▶ INTERCEPTAR TRANSMISIÓN';
+    } else {
+      ui.missionClue.textContent = 'Transmisión ' + done + ' de ' + MISSIONS.length + ' descifrada. Hay otra señal en el aire.';
+      ui.btnMission.textContent = '▶ INTERCEPTAR TRANSMISIÓN ' + String(done + 1).padStart(2, '0');
+    }
+  }
+
+  ui.btnMission.addEventListener('click', async function () {
+    if (state.busy) return;
+    let idx = missionProgress();
+    if (idx >= MISSIONS.length) { store.set('dd_mission', '0'); idx = 0; }
+    const m = MISSIONS[idx];
+    state.busy = true;
+    ui.btnMission.disabled = true;
+    setStatus('SINTONIZANDO FRECUENCIA DE LA CENTRAL…', 'busy');
+    try {
+      const c = document.createElement('canvas');
+      c.width = CARRIER_SIZE; c.height = CARRIER_SIZE;
+      const cx = c.getContext('2d', { willReadFrequently: true });
+      drawGenerativeArt(cx, randomBytes(16));
+      const packet = await encryptAndPack(m.message, m.password);
+      const data = cx.getImageData(0, 0, c.width, c.height);
+      embedBytes(data.data, c.width, c.height, packet);
+      cx.putImageData(data, 0, 0);
+      state.busy = false;
+      loadRxSource(data, c, m.code, idx);
+      ui.rxPassword.value = '';
+      ui.rxPassword.type = 'text';
+      updateRxSteps();
+      renderMission();
+      Scope.banner('▲ SEÑAL INTERCEPTADA ▲', 1800, '#ffb000');
+      setStatus('SEÑAL INTERCEPTADA · DESCUBRE LA CLAVE CON LA PISTA', 'ok');
+      ui.rxPassword.focus({ preventScroll: true });
+    } catch (err) {
+      Sound.error();
+      setStatus('[ ERROR AL INTERCEPTAR ] ' + (err.message || err), 'error');
+    } finally {
+      state.busy = false;
+      ui.btnMission.disabled = false;
+    }
+  });
+
+  ui.btnHint.addEventListener('click', function () {
+    if (state.activeMission === null) return;
+    ui.missionClue.innerHTML = MISSIONS[state.activeMission].clue + '<br>Pista extra: <em></em>';
+    ui.missionClue.querySelector('em:last-child').textContent = MISSIONS[state.activeMission].hint;
+    ui.btnHint.hidden = true;
+    Sound.click();
+  });
 
   ui.rxFile.addEventListener('change', function () {
     const f = ui.rxFile.files && ui.rxFile.files[0];
@@ -957,12 +1278,15 @@
     setOutput(msg, true);
     ui.btnCopy.hidden = true;
     setStatus(msg, 'error');
+    Scope.banner('✕ ' + msg.replace(/[[\]]/g, '').trim().split(':')[0], 1600, '#ff3b30');
   }
 
   ui.btnDecode.addEventListener('click', function () {
     if (state.busy || !state.rxImageData) return;
-    const password = ui.rxPassword.value;
-    if (!password) { Sound.error(); setStatus('[ ERROR: FALTA LA CLAVE DE DESCIFRADO ]', 'error'); ui.rxPassword.focus(); return; }
+    let password = ui.rxPassword.value;
+    if (!password) { Sound.error(); setStatus('[ FALTA LA CLAVE DE DESCIFRADO ]', 'error'); ui.rxPassword.focus(); return; }
+    // En el entrenamiento se perdonan mayúsculas y espacios
+    if (state.activeMission !== null) password = password.trim().toLowerCase().replace(/[.\s]/g, '');
 
     state.busy = true;
     ui.btnDecode.disabled = true;
@@ -989,20 +1313,42 @@
         try {
           plaintext = await decryptPayload(ciphertext, password, parsed.salt, parsed.iv);
         } catch (err) {
-          if (err && err.name === 'OperationError') return rxFail('[ ACCESO DENEGADO: CLAVE INVÁLIDA ]');
+          if (err && err.name === 'OperationError') {
+            if (state.activeMission !== null) {
+              state.missionFails++;
+              if (state.missionFails >= 1) ui.btnHint.hidden = false;
+            }
+            return rxFail('[ ACCESO DENEGADO: CLAVE INVÁLIDA ]');
+          }
           throw err;
         }
         state.lastPlaintext = plaintext;
+        state.decoded = true;
+        updateRxSteps();
         Sound.confirm();
-        typeOut(plaintext);
         ui.btnCopy.hidden = false;
         setStatus('MENSAJE DESCIFRADO · ' + parsed.length + ' B DE CARGA ÚTIL', 'ok');
+
+        const mi = state.activeMission;
+        if (mi !== null) {
+          if (missionProgress() <= mi) store.set('dd_mission', String(mi + 1));
+          const finished = mi === MISSIONS.length - 1;
+          Scope.banner(finished ? '★ MISIÓN COMPLETADA ★' : '✓ TRANSMISIÓN ' + String(mi + 1).padStart(2, '0') + ' DESCIFRADA', 2600, finished ? '#ffb000' : '#00ff66');
+          typeOut(plaintext, function () {
+            state.activeMission = null;
+            renderMission();
+            if (finished) { Sound.fanfare(); setStatus('★ RANGO DESBLOQUEADO: OPERADOR DD-01 ★', 'ok'); }
+          });
+        } else {
+          Scope.banner('✓ MENSAJE DESCIFRADO', 1800);
+          typeOut(plaintext);
+        }
       } catch (err) {
         rxFail('[ ERROR DE RECEPCIÓN ] ' + (err.message || err));
       } finally {
         setLed(ui.rxLed, false, false);
-        ui.btnDecode.disabled = false;
         state.busy = false;
+        updateRxSteps();
       }
     });
   });
@@ -1025,13 +1371,56 @@
   });
 
   /* ------------------------------------------------------------------ */
-  /* 10. ARRANQUE                                                        */
+  /* 10. BRIEFING                                                        */
+  /* ------------------------------------------------------------------ */
+  const Briefing = (function () {
+    const dlg = ui.briefing;
+    const slides = dlg.querySelectorAll('.briefing__slide');
+    let current = 0;
+
+    function show(i) {
+      current = i;
+      slides.forEach(function (s, k) { s.hidden = k !== i; });
+      ui.briefCount.textContent = (i + 1) + ' / ' + slides.length;
+      ui.briefNext.textContent = i === slides.length - 1 ? 'EMPEZAR ENTRENAMIENTO ▶' : 'SIGUIENTE ▶';
+    }
+    function open() {
+      show(0);
+      if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.setAttribute('open', '');
+      ui.briefNext.focus();
+    }
+    function close() {
+      store.set('dd_briefed', '1');
+      if (typeof dlg.close === 'function' && dlg.open) dlg.close(); else dlg.removeAttribute('open');
+    }
+
+    ui.briefNext.addEventListener('click', function () {
+      Sound.click();
+      if (current < slides.length - 1) { show(current + 1); return; }
+      close();
+      setMode('rx');
+      ui.missionBox.scrollIntoView({ behavior: reducedMotion.matches ? 'auto' : 'smooth', block: 'center' });
+    });
+    ui.briefSkip.addEventListener('click', function () { Sound.click(); close(); });
+    dlg.addEventListener('close', function () { store.set('dd_briefed', '1'); });
+    dlg.addEventListener('click', function (e) { if (e.target === dlg) close(); }); // clic fuera
+    ui.btnHelp.addEventListener('click', function () { Sound.click(); open(); });
+
+    return { open: open };
+  })();
+
+  /* ------------------------------------------------------------------ */
+  /* 11. ARRANQUE                                                        */
   /* ------------------------------------------------------------------ */
   if (!root.isSecureContext || !root.crypto || !root.crypto.subtle) {
     setStatus('[ AVISO: WEB CRYPTO REQUIERE HTTPS O LOCALHOST ]', 'error');
   }
   Scope.init();
   updateCapacity();
+  updateTxSteps();
+  updateRxSteps();
+  renderMission();
+  if (!store.get('dd_briefed')) setTimeout(Briefing.open, 400);
 
   root.DeadDrop = DD;
 })(typeof window !== 'undefined' ? window : globalThis);
