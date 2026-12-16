@@ -457,6 +457,88 @@ body[data-mode="tx"]::after { content: "▼ SUELTA PARA ADJUNTARLO · SI ES UN P
 .filecard__preview[hidden] + .filecard__body { grid-column: 1 / -1; }
 .filecard__name { font-weight: 700; color: var(--text-primary); overflow-wrap: anywhere; }
 
+/* ---------- Manipulador Morse (TX) ---------- */
+.morsekey { margin-top: var(--space-1); }
+.morsekey__summary { width: 100%; list-style: none; flex-wrap: wrap; }
+.morsekey__summary::-webkit-details-marker { display: none; }
+.morsekey[open] .morsekey__summary { color: var(--accent); }
+.morsekey__body {
+  display: grid; gap: var(--space-3); margin-top: var(--space-3); padding: var(--space-3);
+  background: var(--bg-inset); border: 1px solid var(--border-metal); border-radius: var(--radius-md);
+  box-shadow: var(--shadow-inset);
+}
+.telegraph {
+  position: relative; height: 104px; width: 100%;
+  -webkit-appearance: none; appearance: none; border: 0; padding: 0; cursor: pointer;
+  background: radial-gradient(ellipse at 50% 120%, rgba(255,176,0,0.08), transparent 60%);
+  border-radius: var(--radius-md);
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.telegraph__base {
+  position: absolute; left: 12%; right: 12%; bottom: 14px; height: 22px; border-radius: 8px;
+  background: linear-gradient(180deg, #3a3024, #1c1712);
+  box-shadow: 0 6px 12px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.08);
+}
+.telegraph__lever {
+  position: absolute; left: 18%; right: 18%; bottom: 40px; height: 10px; border-radius: 5px;
+  background: linear-gradient(180deg, #e6c47a, #a07a2c 60%, #6d5220);
+  box-shadow: 0 3px 6px rgba(0,0,0,0.6);
+  transform-origin: 8% 50%;
+  transform: rotate(-3deg);
+  transition: transform 40ms ease-out;
+}
+.telegraph__knob {
+  position: absolute; right: -14px; top: -16px; width: 40px; height: 40px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #4a4f57, #111316 70%);
+  box-shadow: 0 4px 8px rgba(0,0,0,0.7), inset 0 1px 0 rgba(255,255,255,0.15);
+}
+.telegraph__label {
+  position: absolute; top: 8px; left: 0; right: 0; text-align: center;
+  font-size: var(--text-xs); letter-spacing: 0.16em; color: var(--text-dim);
+}
+.telegraph.is-down .telegraph__lever { transform: rotate(1.5deg); }
+.telegraph.is-down .telegraph__knob { box-shadow: 0 1px 2px rgba(0,0,0,0.7), 0 0 18px rgba(255,176,0,0.55); }
+.telegraph.is-down .telegraph__label { color: var(--accent); }
+.morsekey__readout { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap; }
+.morsekey__buffer {
+  font-size: var(--text-lg); letter-spacing: 0.25em; color: var(--accent); min-width: 5ch; text-align: center;
+  text-shadow: 0 0 8px rgba(255,176,0,0.5);
+}
+.morsekey__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.morsekey__actions .hw-btn { flex: 1 1 140px; }
+
+/* ---------- Morse en RX ---------- */
+.terminal__actions { display: inline-flex; gap: var(--space-2); flex-wrap: wrap; justify-content: flex-end; }
+.terminal__morse {
+  margin: 0; padding: 0 var(--space-3) var(--space-3);
+  font-size: var(--text-sm); line-height: 1.9; letter-spacing: 0.08em; color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+.terminal__morse span { padding: 0 2px; border-radius: 3px; transition: color 80ms ease, background-color 80ms ease; }
+.terminal__morse span.is-now { color: var(--slate-900); background: var(--accent); }
+.terminal__morse span.is-past { color: var(--signal); }
+.mission__morse {
+  font-size: var(--text-lg); letter-spacing: 0.3em; text-align: center; color: var(--accent);
+  text-shadow: 0 0 8px rgba(255,176,0,0.5); overflow-wrap: anywhere;
+}
+.mission__morse span.is-now { color: var(--signal); text-shadow: 0 0 12px var(--signal); }
+
+/* ---------- Chuleta Morse ---------- */
+.sheet { width: min(94vw, 620px); }
+.sheet__grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px; margin-top: var(--space-3);
+}
+.sheet__cell {
+  display: flex; justify-content: space-between; align-items: center; gap: 6px;
+  min-height: 40px; padding: 4px 10px; font: inherit; cursor: pointer;
+  color: var(--text-primary); background: var(--bg-inset);
+  border: 1px solid var(--border-metal); border-radius: var(--radius-sm);
+}
+.sheet__cell b { color: var(--accent); font-size: var(--text-md); }
+.sheet__cell span { color: var(--signal); font-size: var(--text-xs); letter-spacing: 0.08em; }
+.sheet__cell:hover { border-color: var(--accent); }
+.sheet__cell.is-now { background: rgba(255,176,0,0.15); border-color: var(--accent); }
+
 /* ---------- Cabecera: acciones y rango ---------- */
 .header__actions { display: flex; gap: var(--space-2); flex: none; flex-wrap: wrap; justify-content: flex-end; }
 .badge {

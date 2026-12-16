@@ -446,6 +446,75 @@
   function clamp255(v) { return v < 0 ? 0 : v > 255 ? 255 : v | 0; }
 
   /* ------------------------------------------------------------------ */
+  /* 4b. CÓDIGO MORSE (ITU + Ñ)                                          */
+  /* ------------------------------------------------------------------ */
+  const MORSE_TABLE = {
+    A: '.-', B: '-...', C: '-.-.', D: '-..', E: '.', F: '..-.', G: '--.', H: '....', I: '..',
+    J: '.---', K: '-.-', L: '.-..', M: '--', N: '-.', 'Ñ': '--.--', O: '---', P: '.--.', Q: '--.-',
+    R: '.-.', S: '...', T: '-', U: '..-', V: '...-', W: '.--', X: '-..-', Y: '-.--', Z: '--..',
+    0: '-----', 1: '.----', 2: '..---', 3: '...--', 4: '....-', 5: '.....', 6: '-....', 7: '--...',
+    8: '---..', 9: '----.', '.': '.-.-.-', ',': '--..--', '?': '..--..', '!': '-.-.--', '/': '-..-.',
+    '-': '-....-', '(': '-.--.', ')': '-.--.-', '@': '.--.-.', ':': '---...', '=': '-...-', '+': '.-.-.',
+    '"': '.-..-.', "'": '.----.', '¿': '..-.-', '¡': '--...-'
+  };
+  const MORSE_REVERSE = Object.keys(MORSE_TABLE).reduce(function (acc, k) {
+    if (!acc[MORSE_TABLE[k]]) acc[MORSE_TABLE[k]] = k;
+    return acc;
+  }, {});
+
+  /** Normaliza a mayúsculas sin tildes (la Ñ se conserva). */
+  function morseChar(ch) {
+    const up = ch.toUpperCase();
+    if (up === 'Ñ') return up;
+    return up.normalize('NFD').replace(/[̀-ͯ]/g, '');
+  }
+
+  /** Texto → lista de { ch, code } (los espacios son code ' '; lo intraducible se omite). */
+  function textToMorseTokens(text) {
+    const out = [];
+    Array.from(String(text || '')).forEach(function (raw) {
+      if (/\s/.test(raw)) {
+        if (out.length && out[out.length - 1].code !== ' ') out.push({ ch: ' ', code: ' ' });
+        return;
+      }
+      const c = morseChar(raw);
+      if (MORSE_TABLE[c]) out.push({ ch: c, code: MORSE_TABLE[c] });
+    });
+    while (out.length && out[out.length - 1].code === ' ') out.pop();
+    return out;
+  }
+
+  /** Texto → cadena Morse legible: ".- -... / -.-." */
+  function textToMorse(text) {
+    return textToMorseTokens(text).map(function (t) { return t.code === ' ' ? '/' : t.code; }).join(' ');
+  }
+
+  /**
+   * Cronograma de tonos (ms). Unidad = 1200 / PPM. `spread` alarga solo los
+   * silencios entre letras y palabras (espaciado Farnsworth) para oír mejor.
+   */
+  function buildMorseTimeline(text, wpm, spread) {
+    const unit = 1200 / (wpm || 14);
+    const gapK = spread || 1;
+    const tokens = textToMorseTokens(text);
+    const tones = [];
+    const marks = []; // inicio de cada token (para resaltar)
+    let t = 0;
+    tokens.forEach(function (tok, i) {
+      marks.push({ index: i, start: t });
+      if (tok.code === ' ') { t += unit * 4 * gapK; return; } // 3 ya sumados + 4 = 7
+      Array.from(tok.code).forEach(function (sym, k) {
+        const len = sym === '.' ? unit : unit * 3;
+        tones.push({ start: t, end: t + len, token: i });
+        t += len;
+        if (k < tok.code.length - 1) t += unit;
+      });
+      t += unit * 3 * gapK;
+    });
+    return { tokens: tokens, tones: tones, marks: marks, total: t, unit: unit };
+  }
+
+  /* ------------------------------------------------------------------ */
   /* 5. SÍNTESIS DE SONIDO (Web Audio API, sin archivos externos)        */
   /* ------------------------------------------------------------------ */
   const Sound = {
@@ -532,6 +601,24 @@
       });
     },
     /** Tick muy suave al teclear (telégrafo). */
+    /** Tono continuo del manipulador (sidetone). */
+    toneOn: function () {
+      const ac = this.ensure(); if (!ac || this._tone) return;
+      const osc = ac.createOscillator(); osc.type = 'sine'; osc.frequency.value = 650;
+      const g = ac.createGain(); g.gain.setValueAtTime(0.0001, ac.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.18, ac.currentTime + 0.006);
+      osc.connect(g).connect(ac.destination); osc.start();
+      this._tone = { osc: osc, g: g };
+    },
+    toneOff: function () {
+      if (!this._tone || !this.ctx) return;
+      const t = this.ctx.currentTime, tone = this._tone;
+      tone.g.gain.cancelScheduledValues(t);
+      tone.g.gain.setValueAtTime(tone.g.gain.value, t);
+      tone.g.gain.exponentialRampToValueAtTime(0.0001, t + 0.008);
+      tone.osc.stop(t + 0.02);
+      this._tone = null;
+    },
     tick: function (freq) {
       const ac = this.ensure(); if (!ac) return;
       const t = ac.currentTime;
@@ -554,7 +641,9 @@
     packFilePayload: packFilePayload, unpackFilePayload: unpackFilePayload,
     estimateFilePacketBytes: estimateFilePacketBytes, sideForBytes: sideForBytes, safeFileName: safeFileName,
     capacityBits: capacityBits, embedBytes: embedBytes, extractBytes: extractBytes,
-    makeRng: makeRng
+    makeRng: makeRng,
+    textToMorse: textToMorse, textToMorseTokens: textToMorseTokens,
+    buildMorseTimeline: buildMorseTimeline, MORSE_REVERSE: MORSE_REVERSE
   };
 
   if (typeof module !== 'undefined' && module.exports) {
@@ -595,7 +684,12 @@
     txFile: $('txFile'), attachChip: $('attachChip'), attachIcon: $('attachIcon'),
     attachName: $('attachName'), attachSize: $('attachSize'), attachRemove: $('attachRemove'),
     rxFileCard: $('rxFileCard'), rxPreview: $('rxPreview'), rxPreviewImg: $('rxPreviewImg'),
-    rxRecName: $('rxRecName'), rxRecMeta: $('rxRecMeta'), btnSaveFile: $('btnSaveFile')
+    rxRecName: $('rxRecName'), rxRecMeta: $('rxRecMeta'), btnSaveFile: $('btnSaveFile'),
+    telegraphKey: $('telegraphKey'), morseBuffer: $('morseBuffer'), morseWpm: $('morseWpm'),
+    morseUndo: $('morseUndo'), morsePlayTx: $('morsePlayTx'),
+    btnMorsePlay: $('btnMorsePlay'), rxMorse: $('rxMorse'),
+    missionMorse: $('missionMorse'), btnListen: $('btnListen'), btnSheetMission: $('btnSheetMission'),
+    morseSheet: $('morseSheet'), sheetGrid: $('sheetGrid'), sheetClose: $('sheetClose')
   };
 
   const state = {
@@ -653,6 +747,7 @@
     ui.modeSwitch.setAttribute('aria-checked', String(mode === 'rx'));
     ui.panelTx.hidden = mode !== 'tx';
     ui.panelRx.hidden = mode !== 'rx';
+    if (typeof MorsePlayer !== 'undefined') MorsePlayer.stop();
     Scope.reset();
     Sound.click();
     setStatus(mode === 'tx'
@@ -775,6 +870,7 @@
     }
 
     let banner = null; // { text, until, color }
+    let keyed = false; // portadora Morse activa
 
     function drawBanner(t) {
       if (!banner || t > banner.until) { banner = null; return; }
@@ -809,6 +905,7 @@
       lastT = t;
       amp += (ampTarget - amp) * 0.12;
       freq += (freqTarget - freq) * 0.08;
+      if (keyed) { ampTarget = 0.95; freqTarget = 9; }
       ampTarget += (0.08 - ampTarget) * 0.02; // decae al reposo
       freqTarget += (2 - freqTarget) * 0.01;
       phase += dt * 0.004 * (1 + freq * 0.3);
@@ -838,6 +935,12 @@
 
     return {
       init: function () { resize(); start(); },
+      /** Portadora Morse: onda fuerte mientras el tono está activo. */
+      key: function (on) {
+        keyed = !!on;
+        if (!on) { ampTarget = 0.12; freqTarget = 2; }
+        start();
+      },
       /** Reacciona a una pulsación: el código del carácter modula la frecuencia. */
       pulse: function (charCode, length) {
         const reduced = reducedMotion.matches;
@@ -1303,6 +1406,7 @@
     state.missionFails = 0;
     ui.btnHint.hidden = true;
     clearRecovered();
+    resetRxMorse();
     ui.rxFileInfo.textContent = 'SEÑAL: ' + label + ' · ' + imageData.width + '×' + imageData.height + ' px';
     ui.rxFileInfo.className = 'meta is-ok';
     setOutput('> SEÑAL CAPTURADA. ESCRIBE LA CLAVE Y PULSA EXTRAER.', false);
@@ -1414,8 +1518,18 @@
       password: 'red',
       clue: 'Clave: <em>el color del LED de alerta de la consola, en inglés</em>. Fíjate en lo que se enciende cuando algo falla.',
       hint: 'Tres letras. Es el color del «ACCESO DENEGADO».',
-      message: 'MISIÓN COMPLETADA. Has interceptado y descifrado tres transmisiones de la Central. ' +
-        'Rango desbloqueado: OPERADOR DD-01. Ahora te toca a ti: cambia a TX, esconde tu propio mensaje y mándaselo como archivo a alguien de confianza. ' +
+      message: 'BIEN VISTO. Rojo para el peligro, como en cualquier estación. ' +
+        'Atención, agente: la última clave no te la vamos a escribir. Llegará por radio, en código Morse. ' +
+        'Pulsa ESCUCHAR EN MORSE, apunta los puntos y rayas y tradúcelos con la CHULETA.'
+    },
+    {
+      code: 'TRANSMISIÓN 04 // «ESTACIÓN DE NÚMEROS»',
+      password: 'radio',
+      morse: true,
+      clue: 'La Central emite la clave <em>en código Morse</em>. Pulsa <em>▶ ESCUCHAR EN MORSE</em> y tradúcela con la <em>☰ CHULETA</em> (toca cada letra para oírla).',
+      hint: 'Son 5 letras: empieza por R y es justo lo que estás usando para recibir esto.',
+      message: 'MISIÓN COMPLETADA. Has descifrado Morse de oído, igual que los operadores de la Guerra Fría. ' +
+        'Rango desbloqueado: OPERADOR DD-01. Ahora te toca a ti: cambia a TX, escribe tu mensaje (o tecléalo con el manipulador Morse) y mándalo como archivo a alguien de confianza. ' +
         'La clave, siempre por otro canal. Corto y cierro.'
     }
   ];
@@ -1427,6 +1541,14 @@
 
   function renderMission() {
     const done = missionProgress();
+    if (ui.missionDots.children.length !== MISSIONS.length) {
+      ui.missionDots.textContent = '';
+      MISSIONS.forEach(function () { ui.missionDots.appendChild(document.createElement('i')); });
+    }
+    const am = state.activeMission !== null && !state.decoded ? MISSIONS[state.activeMission] : null;
+    ui.btnListen.hidden = !(am && am.morse);
+    ui.btnSheetMission.hidden = !(am && am.morse);
+    if (!(am && am.morse)) { ui.missionMorse.hidden = true; ui.missionMorse.textContent = ''; ui.btnListen.textContent = '▶ ESCUCHAR EN MORSE'; }
     ui.missionDots.querySelectorAll('i').forEach(function (dot, i) { dot.classList.toggle('is-on', i < done); });
     ui.missionDots.setAttribute('aria-label', 'Progreso: ' + done + ' de ' + MISSIONS.length);
     ui.rankBadge.hidden = done < MISSIONS.length;
@@ -1438,7 +1560,7 @@
       ui.missionClue.textContent = 'Operación completada. Puedes repetirla cuando quieras o pasar a TX y mandar tus propias transmisiones.';
       ui.btnMission.textContent = '↺ REPETIR ENTRENAMIENTO';
     } else if (done === 0) {
-      ui.missionClue.textContent = '¿Primera vez? Intercepta 3 transmisiones de la Central y descubre sus claves a partir de las pistas.';
+      ui.missionClue.textContent = '¿Primera vez? Intercepta ' + MISSIONS.length + ' transmisiones de la Central y descubre sus claves a partir de las pistas. La última llega en Morse.';
       ui.btnMission.textContent = '▶ INTERCEPTAR TRANSMISIÓN';
     } else {
       ui.missionClue.textContent = 'Transmisión ' + done + ' de ' + MISSIONS.length + ' descifrada. Hay otra señal en el aire.';
@@ -1608,6 +1730,7 @@
         updateRxSteps();
         Sound.confirm();
         ui.btnCopy.hidden = !plaintext;
+        ui.btnMorsePlay.hidden = !textToMorseTokens(plaintext).length;
         if (recovered) {
           showRecovered(recovered);
           if (!plaintext) plaintext = '[ SIN TEXTO ] · ARCHIVO ADJUNTO RECUPERADO ↓';
@@ -1653,6 +1776,285 @@
     Sound.confirm();
     ui.btnCopy.textContent = '[ COPIADO ✓ ]';
     setTimeout(function () { ui.btnCopy.textContent = '[ COPIAR MENSAJE ]'; }, 1600);
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* 9b. MORSE: REPRODUCTOR, MANIPULADOR Y CHULETA                       */
+  /* ------------------------------------------------------------------ */
+  const MorsePlayer = (function () {
+    let job = null;
+
+    function stop() {
+      if (!job) return;
+      cancelAnimationFrame(job.raf);
+      if (job.osc) { try { job.osc.stop(); } catch (_) { /* ya parado */ } }
+      Scope.key(false);
+      const done = job.onEnd;
+      job = null;
+      if (done) done(true);
+    }
+
+    /**
+     * Reproduce `text` en Morse: audio (si está activado) + osciloscopio.
+     * opts: { wpm, spread, onToken(i), onEnd(stopped) }
+     */
+    function play(text, opts) {
+      stop();
+      const o = opts || {};
+      const tl = buildMorseTimeline(text, o.wpm || 14, o.spread || 1);
+      if (!tl.tones.length) return null;
+      const ac = Sound.ensure();
+      const lead = 120; // ms de margen para programar el audio
+      let osc = null;
+      if (ac) {
+        const t0 = ac.currentTime + lead / 1000;
+        osc = ac.createOscillator(); osc.type = 'sine'; osc.frequency.value = 650;
+        const g = ac.createGain(); g.gain.setValueAtTime(0, ac.currentTime);
+        tl.tones.forEach(function (tn) {
+          const s = t0 + tn.start / 1000, e = t0 + tn.end / 1000;
+          g.gain.setValueAtTime(0, s);
+          g.gain.linearRampToValueAtTime(0.2, s + 0.005);
+          g.gain.setValueAtTime(0.2, Math.max(s + 0.005, e - 0.005));
+          g.gain.linearRampToValueAtTime(0, e);
+        });
+        osc.connect(g).connect(ac.destination);
+        osc.start(t0);
+        osc.stop(t0 + tl.total / 1000 + 0.05);
+      }
+      const startAt = performance.now() + lead;
+      let toneIdx = 0, markIdx = -1;
+      job = { osc: osc, raf: 0, onEnd: o.onEnd };
+      const me = job;
+      (function frame() {
+        if (job !== me) return;
+        const el = performance.now() - startAt;
+        while (toneIdx < tl.tones.length && el >= tl.tones[toneIdx].end) toneIdx++;
+        const tn = tl.tones[toneIdx];
+        Scope.key(!!tn && el >= tn.start && el < tn.end);
+        while (markIdx + 1 < tl.marks.length && el >= tl.marks[markIdx + 1].start) {
+          markIdx++;
+          if (o.onToken) o.onToken(tl.marks[markIdx].index, tl.tokens[tl.marks[markIdx].index]);
+        }
+        if (el >= tl.total) {
+          Scope.key(false);
+          job = null;
+          if (o.onEnd) o.onEnd(false);
+          return;
+        }
+        me.raf = requestAnimationFrame(frame);
+      })();
+      return tl;
+    }
+
+    return { play: play, stop: stop, isPlaying: function () { return !!job; } };
+  })();
+
+  /** Pinta tokens Morse en `el` como <span> (para resaltar el que suena). */
+  function renderMorseTokens(el, tokens, withLetters) {
+    el.textContent = '';
+    tokens.forEach(function (tok, i) {
+      const s = document.createElement('span');
+      s.dataset.i = i;
+      s.textContent = tok.code === ' ' ? ' / ' : (withLetters ? tok.ch + ' ' : '') + tok.code.replace(/\./g, '·').replace(/-/g, '—');
+      el.appendChild(s);
+      if (i < tokens.length - 1) el.appendChild(document.createTextNode(' '));
+    });
+  }
+  function highlightToken(el, i) {
+    el.querySelectorAll('span').forEach(function (s) {
+      const k = +s.dataset.i;
+      s.classList.toggle('is-now', k === i);
+      s.classList.toggle('is-past', k < i);
+    });
+  }
+
+  /* ---------- RX: retransmitir el mensaje descifrado ---------- */
+  function resetRxMorse() {
+    MorsePlayer.stop();
+    ui.btnMorsePlay.hidden = true;
+    ui.btnMorsePlay.textContent = '▶ MORSE';
+    ui.rxMorse.hidden = true;
+    ui.rxMorse.textContent = '';
+  }
+
+  ui.btnMorsePlay.addEventListener('click', function () {
+    if (MorsePlayer.isPlaying()) { MorsePlayer.stop(); return; }
+    const text = state.lastPlaintext.slice(0, 600);
+    const tokens = textToMorseTokens(text);
+    if (!tokens.length) { setStatus('[ ESTE MENSAJE NO TIENE CARACTERES TRANSMISIBLES EN MORSE ]', 'error'); return; }
+    renderMorseTokens(ui.rxMorse, tokens, true);
+    ui.rxMorse.hidden = false;
+    ui.btnMorsePlay.textContent = '■ PARAR';
+    setStatus(Sound.enabled ? 'RETRANSMITIENDO EN MORSE · 16 PPM' : 'RETRANSMITIENDO EN MORSE (AUDIO OFF: SOLO VISUAL)', 'busy');
+    MorsePlayer.play(text, {
+      wpm: 16,
+      onToken: function (i) { highlightToken(ui.rxMorse, i); },
+      onEnd: function () {
+        ui.btnMorsePlay.textContent = '▶ MORSE';
+        highlightToken(ui.rxMorse, Infinity);
+        setStatus('FIN DE LA RETRANSMISIÓN · CORTO Y CIERRO', 'ok');
+      }
+    });
+  });
+
+  /* ---------- TX: manipulador telegráfico ---------- */
+  const Keyer = (function () {
+    let unit = 110;          // ms por punto; se adapta al ritmo de quien teclea
+    let downAt = 0;
+    let buffer = '';
+    let letterTimer = 0, wordTimer = 0;
+
+    function show() {
+      ui.morseBuffer.textContent = buffer ? buffer.replace(/\./g, '·').replace(/-/g, '—') : '·—';
+      ui.morseWpm.textContent = 'VELOCIDAD ~' + Math.round(1200 / unit) + ' PPM';
+    }
+
+    function append(str) {
+      ui.txMessage.value += str;
+      ui.txMessage.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+
+    function commitLetter() {
+      if (!buffer) return;
+      const ch = MORSE_REVERSE[buffer];
+      if (ch) {
+        append(ch);
+        setStatus('MORSE: ' + buffer.replace(/\./g, '·').replace(/-/g, '—') + ' → «' + ch + '»', 'ok');
+      } else {
+        Sound.error();
+        setStatus('[ ' + buffer.replace(/\./g, '·').replace(/-/g, '—') + ' NO ES UNA LETRA · MIRA LA CHULETA ]', 'error');
+      }
+      buffer = '';
+      show();
+      wordTimer = setTimeout(function () {
+        if (ui.txMessage.value && !/\s$/.test(ui.txMessage.value)) append(' ');
+      }, unit * 5);
+    }
+
+    function down(e) {
+      if (downAt) return;
+      if (e) e.preventDefault();
+      clearTimeout(letterTimer); clearTimeout(wordTimer);
+      MorsePlayer.stop();
+      downAt = performance.now();
+      ui.telegraphKey.classList.add('is-down');
+      Sound.toneOn();
+      Scope.key(true);
+    }
+
+    function up() {
+      if (!downAt) return;
+      const dur = performance.now() - downAt;
+      downAt = 0;
+      ui.telegraphKey.classList.remove('is-down');
+      Sound.toneOff();
+      Scope.key(false);
+      if (dur < 25) return; // rebote
+      const isDot = dur < unit * 2;
+      buffer += isDot ? '.' : '-';
+      // Adaptación suave al ritmo del operador
+      unit = Math.min(260, Math.max(45, unit * 0.75 + (isDot ? dur : dur / 3) * 0.25));
+      if (buffer.length > 7) buffer = buffer.slice(-7);
+      show();
+      letterTimer = setTimeout(commitLetter, unit * 3);
+    }
+
+    const k = ui.telegraphKey;
+    k.addEventListener('pointerdown', function (e) {
+      if (e.button !== undefined && e.button !== 0) return;
+      try { k.setPointerCapture(e.pointerId); } catch (_) { /* sin captura */ }
+      down(e);
+    });
+    ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (ev) { k.addEventListener(ev, up); });
+    k.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+    k.addEventListener('keydown', function (e) {
+      if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) down(e);
+      else if (e.key === ' ' || e.key === 'Enter') e.preventDefault();
+    });
+    k.addEventListener('keyup', function (e) { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); up(); } });
+    k.addEventListener('blur', up);
+
+    ui.morseUndo.addEventListener('click', function () {
+      clearTimeout(letterTimer); clearTimeout(wordTimer);
+      if (buffer) { buffer = ''; show(); return; }
+      ui.txMessage.value = ui.txMessage.value.replace(/\s*\S?$/, '');
+      ui.txMessage.dispatchEvent(new Event('input', { bubbles: true }));
+      Sound.click();
+    });
+
+    show();
+    return { show: show };
+  })();
+
+  ui.morsePlayTx.addEventListener('click', function () {
+    if (MorsePlayer.isPlaying()) { MorsePlayer.stop(); return; }
+    const text = ui.txMessage.value.slice(0, 600);
+    if (!textToMorseTokens(text).length) { Sound.error(); setStatus('[ ESCRIBE ALGO PRIMERO ]', 'error'); return; }
+    ui.morsePlayTx.textContent = '■ PARAR';
+    MorsePlayer.play(text, {
+      wpm: 16,
+      onToken: function (i, tok) {
+        ui.morseBuffer.textContent = tok.code === ' ' ? '/' : tok.code.replace(/\./g, '·').replace(/-/g, '—');
+        setStatus('EMITIENDO «' + tok.ch + '»', 'busy');
+      },
+      onEnd: function () {
+        ui.morsePlayTx.textContent = '▶ OÍR MI MENSAJE';
+        Keyer.show();
+        setStatus('FIN DE LA EMISIÓN', 'ok');
+      }
+    });
+  });
+
+  /* ---------- Chuleta Morse ---------- */
+  (function buildSheet() {
+    const order = 'ABCDEFGHIJKLMNÑOPQRSTUVWXYZ0123456789.,?!'.split('');
+    order.forEach(function (ch) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'sheet__cell';
+      b.setAttribute('aria-label', ch + ': ' + MORSE_TABLE[ch].replace(/\./g, 'punto ').replace(/-/g, 'raya '));
+      const l = document.createElement('b'); l.textContent = ch;
+      const c = document.createElement('span'); c.textContent = MORSE_TABLE[ch].replace(/\./g, '·').replace(/-/g, '—');
+      b.appendChild(l); b.appendChild(c);
+      b.addEventListener('click', function () {
+        ui.sheetGrid.querySelectorAll('.is-now').forEach(function (x) { x.classList.remove('is-now'); });
+        b.classList.add('is-now');
+        MorsePlayer.play(ch, { wpm: 14, onEnd: function () { b.classList.remove('is-now'); } });
+      });
+      ui.sheetGrid.appendChild(b);
+    });
+  })();
+
+  function openSheet() {
+    const d = ui.morseSheet;
+    if (typeof d.showModal === 'function') { if (!d.open) d.showModal(); } else d.setAttribute('open', '');
+    Sound.click();
+  }
+  document.querySelectorAll('[data-open-sheet]').forEach(function (b) { b.addEventListener('click', openSheet); });
+  ui.sheetClose.addEventListener('click', function () {
+    if (typeof ui.morseSheet.close === 'function') ui.morseSheet.close(); else ui.morseSheet.removeAttribute('open');
+  });
+  ui.morseSheet.addEventListener('click', function (e) { if (e.target === ui.morseSheet) ui.sheetClose.click(); });
+
+  /* ---------- Misión Morse: escuchar la clave ---------- */
+  ui.btnListen.addEventListener('click', function () {
+    const m = state.activeMission !== null ? MISSIONS[state.activeMission] : null;
+    if (!m || !m.morse) return;
+    if (MorsePlayer.isPlaying()) { MorsePlayer.stop(); return; }
+    const tokens = textToMorseTokens(m.password);
+    renderMorseTokens(ui.missionMorse, tokens, false);
+    ui.missionMorse.hidden = false;
+    ui.btnListen.textContent = '■ PARAR';
+    setStatus(Sound.enabled ? 'RECIBIENDO CLAVE EN MORSE · 12 PPM' : 'AUDIO OFF · SIGUE LOS SÍMBOLOS EN PANTALLA', 'busy');
+    MorsePlayer.play(m.password, {
+      wpm: 12, spread: 2.2,
+      onToken: function (i) { highlightToken(ui.missionMorse, i); },
+      onEnd: function () {
+        ui.btnListen.textContent = '↻ ESCUCHAR OTRA VEZ';
+        highlightToken(ui.missionMorse, -1);
+        setStatus('CLAVE RECIBIDA · TRADÚCELA CON LA CHULETA Y DESCIFRA', 'ok');
+      }
+    });
   });
 
   /* ------------------------------------------------------------------ */

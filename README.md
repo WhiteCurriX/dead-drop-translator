@@ -54,7 +54,13 @@ El nombre y el tipo del archivo también van cifrados. Si comprimir con gzip aho
 3. **RX:** activa el interruptor → suelta el PNG en el osciloscopio (o púlsalo para elegirlo) → introduce la clave → **EXTRAER · DESCIFRAR** → **[ COPIAR MENSAJE ]** y, si había adjunto, **GUARDAR ARCHIVO**.
 
 ### Operación Entrenamiento
-En modo RX hay un minijuego para aprender a usar la consola: la Central te manda 3 transmisiones interceptadas y tienes que descubrir cada clave con una pista. Si fallas, aparece una pista extra. Al completar las tres se desbloquea el rango **OPERADOR DD-01**. El progreso se guarda en tu navegador.
+En modo RX hay un minijuego para aprender a usar la consola: la Central te manda 4 transmisiones interceptadas y tienes que descubrir cada clave con una pista. La cuarta llega **en código Morse** y hay que descifrarla de oído con la chuleta. Si fallas, aparece una pista extra. Al completarlas se desbloquea el rango **OPERADOR DD-01**. El progreso se guarda en tu navegador.
+
+### Código Morse
+- **Manipulador telegráfico (TX):** escribe el mensaje pulsando: toque corto = punto, largo = raya. Se adapta a tu ritmo y traduce las letras en directo (también con la barra espaciadora).
+- **Retransmisión (RX):** el botón **▶ MORSE** emite el mensaje descifrado con tono de 650 Hz, resaltando la letra que suena.
+- **Chuleta interactiva:** alfabeto ITU completo con Ñ, números y signos; toca una letra para oírla.
+- Todo el sonido se sintetiza con Web Audio; con el audio en OFF, el Morse se sigue viendo en el osciloscopio.
 
 ### Ejecutar en local
 Web Crypto necesita un contexto seguro (HTTPS o `localhost`):
@@ -93,6 +99,9 @@ No backend, no npm dependencies, no bundlers, no CDNs. Everything runs in your b
 1. **TX:** message → passphrase → **GENERAR PORTADORA** (or upload your own image) → **CIFRAR · INYECTAR · DESCARGAR PNG**.
 2. Send the PNG as a document; share the passphrase through another channel.
 3. **RX:** flip the switch → drop the PNG onto the oscilloscope → passphrase → **EXTRAER · DESCIFRAR**.
+
+### Morse code
+A telegraph key lets you type messages in Morse (adaptive timing), decrypted messages can be replayed in Morse, and the 4th training mission sends its password in Morse audio, with an interactive ITU chart (including Ñ).
 
 ### Run locally
 ```bash
