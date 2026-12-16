@@ -23,7 +23,7 @@
   <!-- Favicon SVG inline: onda de radio -->
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23141619'/%3E%3Cpath d='M6 32 Q12 14 18 32 T30 32 T42 32 T54 32 L58 32' fill='none' stroke='%2300ff66' stroke-width='4' stroke-linecap='round'/%3E%3Ccircle cx='52' cy='12' r='4' fill='%23ffb000'/%3E%3C/svg%3E">
 
-  <link rel="stylesheet" href="style.css?v=202612160929">
+  <link rel="stylesheet" href="style.css?v=202612160937">
 </head>
 <body data-mode="tx">
   <a class="skip-link" href="#console">Saltar a la consola</a>
@@ -143,6 +143,32 @@
         </div>
         <div class="meter meter--key" aria-hidden="true"><span class="meter__fill" id="keyFill"></span></div>
         <p class="meta" id="keyStrength">FUERZA DE LA CLAVE: —</p>
+
+        <div class="station">
+          <button type="button" class="hw-btn hw-btn--small" id="btnStationTx">((·)) DICTAR CLAVE COMO ESTACIÓN DE NÚMEROS</button>
+          <p class="station__groups" id="stationTxGroups" hidden></p>
+          <p class="meta" id="stationTxNote" hidden></p>
+        </div>
+
+        <details class="morsekey decoy" id="decoyBox">
+          <summary class="hw-btn morsekey__summary">◫ DOBLE FONDO <span class="field__hint">· mensaje señuelo con otra clave</span></summary>
+          <div class="morsekey__body">
+            <p class="meta">Si alguien te obliga a darle la clave, le das la del <b>señuelo</b> y solo verá ese mensaje. Con tu clave real se abre el compartimento oculto. Nadie puede demostrar que existe: toda la imagen se rellena de ruido aleatorio.</p>
+            <label class="switchrow" for="decoyOn">
+              <input type="checkbox" id="decoyOn">
+              <span class="switchrow__ui" aria-hidden="true"></span>
+              <span>ACTIVAR DOBLE FONDO</span>
+            </label>
+            <div class="field">
+              <label for="decoyMessage" class="field__label">MENSAJE SEÑUELO <span class="field__hint">· algo inofensivo y creíble</span></label>
+              <textarea id="decoyMessage" class="input input--area input--decoy" rows="2" maxlength="2000" placeholder="Ej.: Compra pan, leche y huevos. Te veo el sábado." spellcheck="false"></textarea>
+            </div>
+            <div class="field">
+              <label for="decoyPassword" class="field__label">CLAVE SEÑUELO <span class="field__hint">· la que «confesarías»</span></label>
+              <input type="password" id="decoyPassword" class="input input--decoy" autocomplete="off" placeholder="Distinta de la clave real">
+            </div>
+          </div>
+        </details>
       </div>
 
       <div class="field">
@@ -197,7 +223,7 @@
         <p class="mission__morse" id="missionMorse" hidden></p>
         <div class="mission__actions">
           <button type="button" class="hw-btn" id="btnMission">▶ INTERCEPTAR TRANSMISIÓN</button>
-          <button type="button" class="hw-btn hw-btn--accent" id="btnListen" hidden>▶ ESCUCHAR EN MORSE</button>
+          <button type="button" class="hw-btn hw-btn--accent" id="btnListen" hidden>▶ ESCUCHAR EMISIÓN</button>
           <button type="button" class="hw-btn hw-btn--small" data-open-sheet id="btnSheetMission" hidden>☰ CHULETA</button>
           <button type="button" class="hw-btn hw-btn--small" id="btnHint" hidden>? PISTA EXTRA</button>
         </div>
@@ -282,7 +308,7 @@
         <li>Toca el osciloscopio y elige el PNG.</li>
         <li>Escribe la clave y descifra.</li>
       </ol>
-      <p>¿Quieres practicar? La <b>Operación Entrenamiento</b> te espera en RX: 4 transmisiones interceptadas y 4 claves que descubrir. La última llega en <b>código Morse</b>.</p>
+      <p>¿Quieres practicar? La <b>Operación Entrenamiento</b> te espera en RX: 5 transmisiones interceptadas y 5 claves que descubrir, una en <b>código Morse</b> y otra desde una <b>estación de números</b>.</p>
     </section>
 
     <div class="briefing__nav">
@@ -295,15 +321,24 @@
   <!-- ===== CHULETA MORSE ===== -->
   <dialog class="briefing sheet" id="morseSheet" aria-labelledby="sheetTitle">
     <p class="briefing__tag">MANUAL DEL OPERADOR</p>
-    <h2 class="briefing__title" id="sheetTitle">CÓDIGO MORSE</h2>
+    <h2 class="briefing__title" id="sheetTitle">CHULETA</h2>
+
+    <h3 class="sheet__h">CÓDIGO MORSE</h3>
     <p class="meta">Toca cualquier letra para oírla. · = corto, — = largo.</p>
     <div class="sheet__grid" id="sheetGrid"></div>
+
+    <h3 class="sheet__h" id="numbersTitle">ESTACIÓN DE NÚMEROS</h3>
+    <p class="meta">Cada letra son 2 cifras. Las cifras llegan en grupos de 5: júntalas y sepáralas de 2 en 2. <b>00</b> = espacio, <b>30–39</b> = dígitos 0–9.</p>
+    <div class="sheet__grid sheet__grid--num" id="numGrid"></div>
+    <label class="field__label" for="numDecoder">DESCODIFICADOR · escribe las cifras que oigas</label>
+    <input type="text" inputmode="numeric" id="numDecoder" class="input" placeholder="Ej.: 05201 70901" autocomplete="off">
+    <p class="station__groups" id="numDecoded">→ —</p>
     <div class="briefing__nav">
       <span class="briefing__count">ITU · + Ñ</span>
       <button type="button" class="hw-btn hw-btn--small hw-btn--accent" id="sheetClose">CERRAR</button>
     </div>
   </dialog>
 
-  <script src="app.js?v=202612160929" defer></script>
+  <script src="app.js?v=202612160937" defer></script>
 </body>
 </html>

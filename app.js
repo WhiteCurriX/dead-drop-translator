@@ -240,6 +240,107 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* 3b. DOBLE FONDO (compartimento oculto con negación plausible)       */
+  /* ------------------------------------------------------------------ */
+  /*
+   * El paquete normal (DD01/DD02) va al principio de la imagen. El
+   * compartimento oculto empieza en la MITAD de la capacidad y NO tiene
+   * cabecera en claro:
+   *   [SALT (16)] [IV (12)] [LEN_CT (4 + 16 tag)] [BODY_CT]
+   *   BODY = [KIND (1): 0 texto · 1 archivo DD02] + datos
+   * Antes de escribir, TODOS los LSB de la imagen se rellenan con ruido
+   * criptográfico, así que una imagen sin compartimento oculto es
+   * indistinguible de una con él: sin la clave real no se puede probar que exista.
+   */
+  const SLOT_HEAD = SALT_LEN + IV_LEN + 4 + GCM_TAG_LEN; // 48 bytes
+  const KIND_TEXT = 0;
+  const KIND_FILE = 1;
+
+  /** Rellena el LSB de R, G y B con bits aleatorios y fuerza alpha = 255. */
+  function randomizeLSB(data) {
+    const CHUNK = 65536; // límite de getRandomValues por llamada
+    const rnd = new Uint8Array(CHUNK);
+    let pos = CHUNK;
+    for (let i = 0; i < data.length; i += 4) {
+      if (pos + 3 > CHUNK) { root.crypto.getRandomValues(rnd); pos = 0; }
+      data[i] = (data[i] & 0xFE) | (rnd[pos++] & 1);
+      data[i + 1] = (data[i + 1] & 0xFE) | (rnd[pos++] & 1);
+      data[i + 2] = (data[i + 2] & 0xFE) | (rnd[pos++] & 1);
+      data[i + 3] = 255;
+    }
+    return data;
+  }
+
+  /** Escribe `bytes` en el flujo LSB empezando en el byte `byteOffset`. */
+  function embedBytesAt(data, byteOffset, bytes) {
+    const startBit = byteOffset * 8;
+    const total = bytes.length * 8;
+    for (let k = 0; k < total; k++) {
+      const bit = startBit + k;
+      const idx = Math.floor(bit / 3) * 4 + (bit % 3);
+      if (idx >= data.length) throw Object.assign(new Error('CAPACITY'), { code: 'CAPACITY' });
+      const v = (bytes[k >> 3] >> (7 - (k & 7))) & 1;
+      data[idx] = (data[idx] & 0xFE) | v;
+      data[idx - (bit % 3) + 3] = 255;
+    }
+    return data;
+  }
+
+  function slotIv2(iv) {
+    const iv2 = iv.slice();
+    iv2[IV_LEN - 1] ^= 0x5A; // IV distinto para el bloque de longitud
+    return iv2;
+  }
+
+  /** Cifra el contenido real para el compartimento oculto. */
+  async function packHiddenSlot(kind, bytes, password) {
+    const salt = randomBytes(SALT_LEN);
+    const iv = randomBytes(IV_LEN);
+    const key = await deriveKey(password, salt);
+    const body = new Uint8Array(1 + bytes.length);
+    body[0] = kind;
+    body.set(bytes, 1);
+    const bodyCt = new Uint8Array(await getSubtle().encrypt({ name: 'AES-GCM', iv: iv }, key, body));
+    const lenPlain = new Uint8Array(4);
+    new DataView(lenPlain.buffer).setUint32(0, bodyCt.length, false);
+    const lenCt = new Uint8Array(await getSubtle().encrypt({ name: 'AES-GCM', iv: slotIv2(iv) }, key, lenPlain));
+    const out = new Uint8Array(SLOT_HEAD + bodyCt.length);
+    out.set(salt, 0);
+    out.set(iv, SALT_LEN);
+    out.set(lenCt, SALT_LEN + IV_LEN);
+    out.set(bodyCt, SLOT_HEAD);
+    return out;
+  }
+
+  /** Intenta abrir el compartimento con `password`. Devuelve null si no hay nada (o la clave no es). */
+  async function openHiddenSlot(data, byteOffset, maxBytes, password) {
+    if (maxBytes < SLOT_HEAD + GCM_TAG_LEN + 1) return null;
+    const head = extractBytes(data, byteOffset, SLOT_HEAD);
+    const salt = head.slice(0, SALT_LEN);
+    const iv = head.slice(SALT_LEN, SALT_LEN + IV_LEN);
+    const lenCt = head.slice(SALT_LEN + IV_LEN);
+    const key = await deriveKey(password, salt);
+    let len;
+    try {
+      const lp = new Uint8Array(await getSubtle().decrypt({ name: 'AES-GCM', iv: slotIv2(iv) }, key, lenCt));
+      len = new DataView(lp.buffer).getUint32(0, false);
+    } catch (_) {
+      return null;
+    }
+    if (len < GCM_TAG_LEN + 1 || SLOT_HEAD + len > maxBytes) return null;
+    const bodyCt = extractBytes(data, byteOffset + SLOT_HEAD, len);
+    const body = new Uint8Array(await getSubtle().decrypt({ name: 'AES-GCM', iv: iv }, key, bodyCt));
+    return { kind: body[0], bytes: body.slice(1) };
+  }
+
+  function estimateHiddenBytes(text, attachment) {
+    const inner = attachment
+      ? 1 + fileBodyLength(text, attachment.name, attachment.mime, attachment.bytes.length)
+      : enc.encode(text).length;
+    return SLOT_HEAD + 1 + inner + GCM_TAG_LEN;
+  }
+
+  /* ------------------------------------------------------------------ */
   /* 4. ENTROPÍA + ARTE GENERATIVO                                       */
   /* ------------------------------------------------------------------ */
   async function fetchEntropy() {
@@ -514,6 +615,45 @@
     return { tokens: tokens, tones: tones, marks: marks, total: t, unit: unit };
   }
 
+  /* ---------- Estación de números: A=01 … Z=27 (con Ñ), dígitos 30–39, espacio 00 ---------- */
+  const NUM_LETTERS = 'ABCDEFGHIJKLMNÑOPQRSTUVWXYZ';
+  const NUM_TABLE = (function () {
+    const t = { ' ': '00' };
+    Array.from(NUM_LETTERS).forEach(function (ch, i) { t[ch] = String(i + 1).padStart(2, '0'); });
+    for (let d = 0; d <= 9; d++) t[String(d)] = String(30 + d);
+    return t;
+  })();
+  const NUM_REVERSE = Object.keys(NUM_TABLE).reduce(function (acc, k) { acc[NUM_TABLE[k]] = k; return acc; }, {});
+
+  /** Texto → grupos de 5 cifras. Devuelve también lo que no se pudo convertir. */
+  function textToNumberGroups(text) {
+    let digits = '';
+    let lossy = false;
+    Array.from(String(text || '')).forEach(function (raw) {
+      const c = /\s/.test(raw) ? ' ' : morseChar(raw);
+      if (NUM_TABLE[c]) {
+        if (raw !== raw.toLowerCase() && raw.toLowerCase() !== raw.toUpperCase()) lossy = true; // mayúscula
+        digits += NUM_TABLE[c];
+      } else {
+        lossy = true;
+      }
+    });
+    while (digits.length % 5) digits += '0';
+    const groups = digits.match(/\d{5}/g) || [];
+    return { groups: groups, lossy: lossy };
+  }
+
+  /** Cifras (con o sin espacios) → texto en minúsculas. */
+  function numbersToText(input) {
+    const digits = String(input || '').replace(/\D/g, '');
+    let out = '';
+    for (let i = 0; i + 1 < digits.length; i += 2) {
+      const ch = NUM_REVERSE[digits.slice(i, i + 2)];
+      out += ch === undefined ? '?' : ch;
+    }
+    return out.toLowerCase().replace(/\s+$/, '');
+  }
+
   /* ------------------------------------------------------------------ */
   /* 5. SÍNTESIS DE SONIDO (Web Audio API, sin archivos externos)        */
   /* ------------------------------------------------------------------ */
@@ -601,6 +741,21 @@
       });
     },
     /** Tick muy suave al teclear (telégrafo). */
+    /** Sintonía de la estación: motivo original de caja de música. */
+    chime: function () {
+      const ac = this.ensure(); if (!ac) return;
+      const t = ac.currentTime;
+      [880, 740, 659, 740, 587, 659].forEach(function (f, i) {
+        const at = t + i * 0.2;
+        const osc = ac.createOscillator(); osc.type = 'triangle'; osc.frequency.value = f;
+        const g = ac.createGain();
+        g.gain.setValueAtTime(0.0001, at);
+        g.gain.exponentialRampToValueAtTime(0.14, at + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0001, at + 0.45);
+        osc.connect(g).connect(ac.destination);
+        osc.start(at); osc.stop(at + 0.5);
+      });
+    },
     /** Tono continuo del manipulador (sidetone). */
     toneOn: function () {
       const ac = this.ensure(); if (!ac || this._tone) return;
@@ -643,7 +798,9 @@
     capacityBits: capacityBits, embedBytes: embedBytes, extractBytes: extractBytes,
     makeRng: makeRng,
     textToMorse: textToMorse, textToMorseTokens: textToMorseTokens,
-    buildMorseTimeline: buildMorseTimeline, MORSE_REVERSE: MORSE_REVERSE
+    buildMorseTimeline: buildMorseTimeline, MORSE_REVERSE: MORSE_REVERSE,
+    randomizeLSB: randomizeLSB, embedBytesAt: embedBytesAt, packHiddenSlot: packHiddenSlot,
+    openHiddenSlot: openHiddenSlot, textToNumberGroups: textToNumberGroups, numbersToText: numbersToText
   };
 
   if (typeof module !== 'undefined' && module.exports) {
@@ -689,7 +846,10 @@
     morseUndo: $('morseUndo'), morsePlayTx: $('morsePlayTx'),
     btnMorsePlay: $('btnMorsePlay'), rxMorse: $('rxMorse'),
     missionMorse: $('missionMorse'), btnListen: $('btnListen'), btnSheetMission: $('btnSheetMission'),
-    morseSheet: $('morseSheet'), sheetGrid: $('sheetGrid'), sheetClose: $('sheetClose')
+    morseSheet: $('morseSheet'), sheetGrid: $('sheetGrid'), sheetClose: $('sheetClose'),
+    btnStationTx: $('btnStationTx'), stationTxGroups: $('stationTxGroups'), stationTxNote: $('stationTxNote'),
+    decoyBox: $('decoyBox'), decoyOn: $('decoyOn'), decoyMessage: $('decoyMessage'), decoyPassword: $('decoyPassword'),
+    numGrid: $('numGrid'), numDecoder: $('numDecoder'), numDecoded: $('numDecoded')
   };
 
   const state = {
@@ -747,7 +907,8 @@
     ui.modeSwitch.setAttribute('aria-checked', String(mode === 'rx'));
     ui.panelTx.hidden = mode !== 'tx';
     ui.panelRx.hidden = mode !== 'rx';
-    if (typeof MorsePlayer !== 'undefined') MorsePlayer.stop();
+    MorsePlayer.stop();
+    NumberStation.stop();
     Scope.reset();
     Sound.click();
     setStatus(mode === 'tx'
@@ -972,8 +1133,16 @@
   }
 
   /** Tamaño estimado del paquete según haya o no adjunto. */
+  function decoyActive() { return ui.decoyOn.checked; }
+
   function payloadBytes() {
     const a = state.attachment;
+    if (decoyActive()) {
+      // Señuelo en la primera mitad, compartimento real en la segunda
+      const decoy = estimatePacketBytes(ui.decoyMessage.value);
+      const real = estimateHiddenBytes(ui.txMessage.value, a);
+      return 2 * Math.max(decoy, real) + 2;
+    }
     return a ? estimateFilePacketBytes(ui.txMessage.value, a.name, a.mime, a.bytes.length)
       : estimatePacketBytes(ui.txMessage.value);
   }
@@ -1124,6 +1293,25 @@
     setStatus('ADJUNTO QUITADO', 'ok');
   });
 
+  /* ---------- Doble fondo ---------- */
+  function syncDecoy() {
+    ui.decoyBox.classList.toggle('is-active', decoyActive());
+    state.sentDirty = true;
+    updateCapacity();
+    updateTxSteps();
+  }
+  ui.decoyOn.addEventListener('change', function () {
+    Sound.click();
+    if (decoyActive()) setStatus('DOBLE FONDO ACTIVADO · TU MENSAJE REAL IRÁ AL COMPARTIMENTO OCULTO', 'ok');
+    syncDecoy();
+  });
+  [ui.decoyMessage, ui.decoyPassword].forEach(function (el) {
+    el.addEventListener('input', function () {
+      if (!ui.decoyOn.checked && el.value) ui.decoyOn.checked = true; // escribir aquí lo activa
+      syncDecoy();
+    });
+  });
+
   function markCarrierReady() {
     state.hasCarrier = true;
     state.sentDirty = true;
@@ -1234,6 +1422,12 @@
     ui.btnEncode.disabled = true;
     setLed(ui.txLed, true, true);
     try {
+      const decoy = decoyActive();
+      if (decoy) {
+        if (!ui.decoyMessage.value.trim()) throw Object.assign(new Error('Escribe el mensaje señuelo (o desactiva el doble fondo).'), { field: ui.decoyMessage });
+        if (!ui.decoyPassword.value) throw Object.assign(new Error('Pon una clave señuelo.'), { field: ui.decoyPassword });
+        if (ui.decoyPassword.value === password) throw Object.assign(new Error('La clave señuelo debe ser distinta de la real.'), { field: ui.decoyPassword });
+      }
       const needBits = payloadBytes() * 8;
       const tooSmall = state.hasCarrier && capacityBits(ui.carrierCanvas.width, ui.carrierCanvas.height) < needBits;
       if (!state.hasCarrier || (tooSmall && state.carrierKind === 'generated')) {
@@ -1242,14 +1436,26 @@
       }
 
       setStatus('DERIVANDO CLAVE (PBKDF2 · 100.000 ITERACIONES)…', 'busy');
-      const packet = att
-        ? await encryptAndPack(await packFilePayload(message, att.name, att.mime, att.bytes), password, MAGIC_FILE)
-        : await encryptAndPack(message, password);
+      let packet, hidden = null;
+      if (decoy) {
+        packet = await encryptAndPack(ui.decoyMessage.value, ui.decoyPassword.value);
+        setStatus('SELLANDO COMPARTIMENTO OCULTO…', 'busy');
+        hidden = att
+          ? await packHiddenSlot(KIND_FILE, await packFilePayload(message, att.name, att.mime, att.bytes), password)
+          : await packHiddenSlot(KIND_TEXT, enc.encode(message), password);
+      } else {
+        packet = att
+          ? await encryptAndPack(await packFilePayload(message, att.name, att.mime, att.bytes), password, MAGIC_FILE)
+          : await encryptAndPack(message, password);
+      }
 
       const W = ui.carrierCanvas.width, H = ui.carrierCanvas.height;
-      const totalBits = packet.length * 8;
-      if (capacityBits(W, H) < totalBits) {
-        throw Object.assign(new Error('CAPACITY'), { code: 'CAPACITY', needed: totalBits, available: capacityBits(W, H) });
+      const capBytes = Math.floor(capacityBits(W, H) / 8);
+      const half = Math.floor(capBytes / 2);
+      const totalBits = (packet.length + (hidden ? hidden.length : 0)) * 8;
+      const fits = hidden ? (packet.length <= half && hidden.length <= capBytes - half) : packet.length <= capBytes;
+      if (!fits) {
+        throw Object.assign(new Error('CAPACITY'), { code: 'CAPACITY', needed: (hidden ? 2 * Math.max(packet.length, hidden.length) : packet.length) * 8, available: capacityBits(W, H) });
       }
 
       setStatus('INYECTANDO ' + totalBits.toLocaleString('es-ES') + ' BITS EN LSB RGB…', 'busy');
@@ -1258,7 +1464,10 @@
       out.width = W; out.height = H;
       const octx = out.getContext('2d', { willReadFrequently: true });
       const imgData = carrierCtx.getImageData(0, 0, W, H);
-      embedBytes(imgData.data, W, H, packet);
+      // Todo el plano LSB pasa a ser ruido: así nadie puede saber si hay doble fondo
+      randomizeLSB(imgData.data);
+      embedBytesAt(imgData.data, 0, packet);
+      if (hidden) embedBytesAt(imgData.data, half, hidden);
       octx.putImageData(imgData, 0, 0);
 
       const blob = await new Promise(function (resolve, reject) {
@@ -1272,7 +1481,8 @@
       state.lastCanvas = out;
       state.sentDirty = false;
       ui.txResultInfo.textContent = name + ' · ' + W + '×' + H + ' px · ' + fmtBytes(blob.size) + ' · ' +
-        fmtBytes(packet.length) + ' ocultos' + (att ? ' (incluye «' + att.name + '»)' : '') +
+        fmtBytes(packet.length + (hidden ? hidden.length : 0)) + ' ocultos' + (att ? ' (incluye «' + att.name + '»)' : '') +
+        (hidden ? ' · DOBLE FONDO: la clave señuelo abre el señuelo y la real, el compartimento oculto' : '') +
         '. Comprueba que se descifra bien antes de enviarlo.';
       ui.btnShare.hidden = !canShareFile(blob, name);
       ui.txResult.hidden = false;
@@ -1291,6 +1501,10 @@
           (state.carrierKind === 'upload' ? 'Pulsa GENERAR PORTADORA: crea una imagen del tamaño necesario.' : 'Usa un archivo más pequeño.');
         setStatus('[ ERROR: CAPACIDAD EXCEDIDA ]', 'error');
         root.alert(msg);
+      } else if (err.field) {
+        ui.decoyBox.open = true;
+        err.field.focus();
+        setStatus('[ DOBLE FONDO ] ' + err.message.toUpperCase(), 'error');
       } else {
         setStatus('[ ERROR DE TRANSMISIÓN ] ' + (err.message || err), 'error');
       }
@@ -1519,18 +1733,28 @@
       clue: 'Clave: <em>el color del LED de alerta de la consola, en inglés</em>. Fíjate en lo que se enciende cuando algo falla.',
       hint: 'Tres letras. Es el color del «ACCESO DENEGADO».',
       message: 'BIEN VISTO. Rojo para el peligro, como en cualquier estación. ' +
-        'Atención, agente: la última clave no te la vamos a escribir. Llegará por radio, en código Morse. ' +
+        'Atención, agente: la siguiente clave no te la vamos a escribir. Llegará por radio, en código Morse. ' +
         'Pulsa ESCUCHAR EN MORSE, apunta los puntos y rayas y tradúcelos con la CHULETA.'
     },
     {
-      code: 'TRANSMISIÓN 04 // «ESTACIÓN DE NÚMEROS»',
+      code: 'TRANSMISIÓN 04 // «TELÉGRAFO»',
       password: 'radio',
       morse: true,
       clue: 'La Central emite la clave <em>en código Morse</em>. Pulsa <em>▶ ESCUCHAR EN MORSE</em> y tradúcela con la <em>☰ CHULETA</em> (toca cada letra para oírla).',
       hint: 'Son 5 letras: empieza por R y es justo lo que estás usando para recibir esto.',
-      message: 'MISIÓN COMPLETADA. Has descifrado Morse de oído, igual que los operadores de la Guerra Fría. ' +
-        'Rango desbloqueado: OPERADOR DD-01. Ahora te toca a ti: cambia a TX, escribe tu mensaje (o tecléalo con el manipulador Morse) y mándalo como archivo a alguien de confianza. ' +
-        'La clave, siempre por otro canal. Corto y cierro.'
+      message: 'MORSE DE OÍDO, BIEN HECHO. Queda una última prueba, la más clásica de la Guerra Fría: ' +
+        'una estación de números. Una voz leerá cifras en grupos de cinco. Cada letra son dos cifras (A=01, B=02…). ' +
+        'Usa la tabla de la CHULETA o su descodificador.'
+    },
+    {
+      code: 'TRANSMISIÓN 05 // «ESTACIÓN DE NÚMEROS»',
+      password: 'espia',
+      numbers: true,
+      clue: 'Una <em>estación de números</em> emite la clave. Pulsa <em>▶ ESCUCHAR EMISIÓN</em>, apunta las cifras y descodifícalas con la <em>☰ CHULETA</em> (cada letra = 2 cifras).',
+      hint: 'Junta las cifras y sepáralas de dos en dos: 05 = E, 20 = S… Es lo que eres tú ahora mismo.',
+      message: 'MISIÓN COMPLETADA. Has vaciado un buzón muerto, descifrado Morse de oído y escuchado una estación de números. ' +
+        'Rango desbloqueado: OPERADOR DD-01. Ahora te toca a ti: cambia a TX, escribe tu mensaje (o tecléalo en Morse), ' +
+        'prueba el DOBLE FONDO y dicta la clave por voz a tu contacto. Corto y cierro.'
     }
   ];
 
@@ -1546,9 +1770,11 @@
       MISSIONS.forEach(function () { ui.missionDots.appendChild(document.createElement('i')); });
     }
     const am = state.activeMission !== null && !state.decoded ? MISSIONS[state.activeMission] : null;
-    ui.btnListen.hidden = !(am && am.morse);
-    ui.btnSheetMission.hidden = !(am && am.morse);
-    if (!(am && am.morse)) { ui.missionMorse.hidden = true; ui.missionMorse.textContent = ''; ui.btnListen.textContent = '▶ ESCUCHAR EN MORSE'; }
+    const audioMission = !!(am && (am.morse || am.numbers));
+    ui.btnListen.hidden = !audioMission;
+    ui.btnSheetMission.hidden = !audioMission;
+    if (!audioMission) { ui.missionMorse.hidden = true; ui.missionMorse.textContent = ''; }
+    ui.btnListen.textContent = am && am.numbers ? '▶ ESCUCHAR ESTACIÓN' : '▶ ESCUCHAR EN MORSE';
     ui.missionDots.querySelectorAll('i').forEach(function (dot, i) { dot.classList.toggle('is-on', i < done); });
     ui.missionDots.setAttribute('aria-label', 'Progreso: ' + done + ' de ' + MISSIONS.length);
     ui.rankBadge.hidden = done < MISSIONS.length;
@@ -1560,7 +1786,7 @@
       ui.missionClue.textContent = 'Operación completada. Puedes repetirla cuando quieras o pasar a TX y mandar tus propias transmisiones.';
       ui.btnMission.textContent = '↺ REPETIR ENTRENAMIENTO';
     } else if (done === 0) {
-      ui.missionClue.textContent = '¿Primera vez? Intercepta ' + MISSIONS.length + ' transmisiones de la Central y descubre sus claves a partir de las pistas. La última llega en Morse.';
+      ui.missionClue.textContent = '¿Primera vez? Intercepta ' + MISSIONS.length + ' transmisiones de la Central y descubre sus claves a partir de las pistas. Las últimas llegan en Morse y desde una estación de números.';
       ui.btnMission.textContent = '▶ INTERCEPTAR TRANSMISIÓN';
     } else {
       ui.missionClue.textContent = 'Transmisión ' + done + ' de ' + MISSIONS.length + ' descifrada. Hay otra señal en el aire.';
@@ -1716,14 +1942,26 @@
             plaintext = await decryptPayload(ciphertext, password, parsed.salt, parsed.iv);
           }
         } catch (err) {
-          if (err && err.name === 'OperationError') {
+          if (!(err && err.name === 'OperationError')) throw err;
+          // ¿Abre el compartimento oculto? (si no existe, es ruido y simplemente falla)
+          let slot = null;
+          if (state.activeMission === null) {
+            const half = Math.floor(capBytes / 2);
+            try { slot = await openHiddenSlot(img.data, half, capBytes - half, password); } catch (_) { slot = null; }
+          }
+          if (!slot) {
             if (state.activeMission !== null) {
               state.missionFails++;
               if (state.missionFails >= 1) ui.btnHint.hidden = false;
             }
             return rxFail('[ ACCESO DENEGADO: CLAVE INVÁLIDA ]');
           }
-          throw err;
+          if (slot.kind === KIND_FILE) {
+            recovered = await unpackFilePayload(slot.bytes);
+            plaintext = recovered.text;
+          } else {
+            plaintext = dec.decode(slot.bytes);
+          }
         }
         state.lastPlaintext = plaintext;
         state.decoded = true;
@@ -1871,6 +2109,7 @@
   /* ---------- RX: retransmitir el mensaje descifrado ---------- */
   function resetRxMorse() {
     MorsePlayer.stop();
+    if (typeof NumberStation !== 'undefined') NumberStation.stop();
     ui.btnMorsePlay.hidden = true;
     ui.btnMorsePlay.textContent = '▶ MORSE';
     ui.rxMorse.hidden = true;
@@ -2051,8 +2290,23 @@
   /* ---------- Misión Morse: escuchar la clave ---------- */
   ui.btnListen.addEventListener('click', function () {
     const m = state.activeMission !== null ? MISSIONS[state.activeMission] : null;
-    if (!m || !m.morse) return;
+    if (!m || !(m.morse || m.numbers)) return;
     if (MorsePlayer.isPlaying()) { MorsePlayer.stop(); return; }
+    if (NumberStation.isPlaying()) { NumberStation.stop(); return; }
+    if (m.numbers) {
+      const groups = textToNumberGroups(m.password).groups;
+      renderGroups(ui.missionMorse, groups);
+      ui.btnListen.textContent = '■ PARAR';
+      setStatus(Sound.enabled ? 'SINTONIZANDO ESTACIÓN DE NÚMEROS…' : 'AUDIO OFF · LOS GRUPOS APARECEN EN PANTALLA', 'busy');
+      NumberStation.play(groups, {
+        onGroup: function (i) { highlightGroup(ui.missionMorse, i); },
+        onEnd: function () {
+          ui.btnListen.textContent = '↻ ESCUCHAR OTRA VEZ';
+          setStatus('EMISIÓN TERMINADA · DESCODIFICA LAS CIFRAS CON LA CHULETA', 'ok');
+        }
+      });
+      return;
+    }
     const tokens = textToMorseTokens(m.password);
     renderMorseTokens(ui.missionMorse, tokens, false);
     ui.missionMorse.hidden = false;
@@ -2067,6 +2321,164 @@
         setStatus('CLAVE RECIBIDA · TRADÚCELA CON LA CHULETA Y DESCIFRA', 'ok');
       }
     });
+  });
+
+  /* ------------------------------------------------------------------ */
+  /* 9c. ESTACIÓN DE NÚMEROS (síntesis de voz del navegador)             */
+  /* ------------------------------------------------------------------ */
+  const DIGIT_WORDS = ['cero', 'uno', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve'];
+
+  const NumberStation = (function () {
+    const synth = root.speechSynthesis;
+    let job = null;
+
+    function pickVoice() {
+      if (!synth) return null;
+      const voices = synth.getVoices() || [];
+      return voices.find(function (v) { return /^es[-_]ES/i.test(v.lang); }) ||
+        voices.find(function (v) { return /^es/i.test(v.lang); }) || null;
+    }
+    if (synth && 'onvoiceschanged' in synth) synth.onvoiceschanged = function () { /* precarga */ };
+
+    function stop() {
+      if (!job) return;
+      job.cancelled = true;
+      job.timers.forEach(clearTimeout);
+      if (synth) synth.cancel();
+      Scope.key(false);
+      const end = job.onEnd;
+      job = null;
+      if (end) end(true);
+    }
+
+    /**
+     * Emite los grupos: sintonía → «Atención» → grupos ×2 → «Fin».
+     * Sin voz disponible (o audio OFF) recorre los grupos solo en pantalla.
+     * opts: { onGroup(i), onEnd(stopped) }
+     */
+    function play(groups, opts) {
+      stop();
+      const o = opts || {};
+      const me = { cancelled: false, timers: [], onEnd: o.onEnd };
+      job = me;
+      const voice = pickVoice();
+      const canSpeak = !!synth && Sound.enabled && typeof root.SpeechSynthesisUtterance === 'function';
+
+      function finish() {
+        if (job !== me) return;
+        Scope.key(false);
+        job = null;
+        if (o.onGroup) o.onGroup(-1);
+        if (o.onEnd) o.onEnd(false);
+      }
+
+      function visualOnly(delay) {
+        // Modo visual: un grupo cada 2,2 s, dos pasadas
+        const seq = groups.concat(groups);
+        seq.forEach(function (_, k) {
+          me.timers.push(setTimeout(function () {
+            if (job !== me) return;
+            Scope.banner(seq[k].split('').join(' '), 1900, '#ffb000');
+            if (o.onGroup) o.onGroup(k % groups.length);
+          }, delay + k * 2200));
+        });
+        me.timers.push(setTimeout(finish, delay + seq.length * 2200));
+      }
+
+      Sound.chime();
+      if (!canSpeak) { visualOnly(1600); return; }
+      let started = false;
+
+      const lines = [{ text: 'Atención. Atención.', group: -1 }];
+      [0, 1].forEach(function (rep) {
+        if (rep === 1) lines.push({ text: 'Repito.', group: -1 });
+        groups.forEach(function (g, i) {
+          lines.push({ text: 'Grupo ' + (i + 1) + '. ' + g.split('').map(function (d) { return DIGIT_WORDS[+d]; }).join('. ') + '.', group: i });
+        });
+      });
+      lines.push({ text: 'Fin de la transmisión.', group: -1 });
+
+      me.timers.push(setTimeout(function () {
+        if (job !== me) return;
+        lines.forEach(function (line, k) {
+          const u = new root.SpeechSynthesisUtterance(line.text);
+          u.lang = 'es-ES';
+          if (voice) u.voice = voice;
+          u.rate = 0.82;
+          u.pitch = 0.75;
+          u.onstart = function () { started = true; if (job !== me) return; Scope.key(true); if (o.onGroup) o.onGroup(line.group); };
+          u.onend = function () { if (job !== me) return; Scope.key(false); if (k === lines.length - 1) finish(); };
+          u.onerror = function () { if (k === lines.length - 1) finish(); };
+          synth.speak(u);
+        });
+        // Vigilante: si el navegador no llega a hablar, se emite en pantalla
+        me.timers.push(setTimeout(function () {
+          if (job !== me || started) return;
+          synth.cancel();
+          setStatus('SIN VOZ DISPONIBLE EN ESTE NAVEGADOR · EMISIÓN EN PANTALLA', 'busy');
+          visualOnly(0);
+        }, 3500));
+        // Red de seguridad por si un evento final no llega
+        me.timers.push(setTimeout(finish, 2000 + lines.length * 6000));
+      }, 1500)); // tras la sintonía
+    }
+
+    return { play: play, stop: stop, isPlaying: function () { return !!job; } };
+  })();
+
+  function renderGroups(el, groups) {
+    el.textContent = '';
+    groups.forEach(function (g, i) {
+      const s = document.createElement('span');
+      s.dataset.i = i;
+      s.textContent = g;
+      el.appendChild(s);
+      if (i < groups.length - 1) el.appendChild(document.createTextNode(' '));
+    });
+    el.hidden = false;
+  }
+  function highlightGroup(el, i) {
+    el.querySelectorAll('span').forEach(function (s) { s.classList.toggle('is-now', +s.dataset.i === i); });
+  }
+
+  /* ---------- TX: dictar la clave ---------- */
+  ui.btnStationTx.addEventListener('click', function () {
+    if (NumberStation.isPlaying()) { NumberStation.stop(); return; }
+    const pw = ui.txPassword.value;
+    if (!pw) { Sound.error(); setStatus('[ ESCRIBE PRIMERO LA CLAVE ]', 'error'); ui.txPassword.focus(); return; }
+    const conv = textToNumberGroups(pw);
+    if (!conv.groups.length) { Sound.error(); setStatus('[ LA CLAVE NO TIENE LETRAS NI NÚMEROS QUE EMITIR ]', 'error'); return; }
+    renderGroups(ui.stationTxGroups, conv.groups);
+    ui.stationTxNote.hidden = false;
+    ui.stationTxNote.className = 'meta ' + (conv.lossy ? 'is-warn' : 'is-ok');
+    ui.stationTxNote.textContent = conv.lossy
+      ? '⚠ La estación solo emite letras minúsculas, números y espacios: las mayúsculas, tildes y símbolos se pierden. Para dictarla así, usa una clave solo con minúsculas y números.'
+      : 'Tu contacto la descodifica con la tabla de la CHULETA (cada letra = 2 cifras). Ponlo en altavoz durante una llamada.';
+    ui.btnStationTx.textContent = '■ PARAR EMISIÓN';
+    setStatus('EMITIENDO CLAVE · ' + conv.groups.length + ' GRUPOS', 'busy');
+    NumberStation.play(conv.groups, {
+      onGroup: function (i) { highlightGroup(ui.stationTxGroups, i); },
+      onEnd: function () {
+        ui.btnStationTx.textContent = '((·)) DICTAR CLAVE COMO ESTACIÓN DE NÚMEROS';
+        setStatus('FIN DE LA EMISIÓN', 'ok');
+      }
+    });
+  });
+
+  /* ---------- Chuleta: tabla de números y descodificador ---------- */
+  (function buildNumberTable() {
+    (NUM_LETTERS + '0123456789').split('').concat([' ']).forEach(function (ch) {
+      const cell = document.createElement('div');
+      cell.className = 'sheet__cell';
+      const l = document.createElement('b'); l.textContent = ch === ' ' ? '␣' : ch;
+      const c = document.createElement('span'); c.textContent = NUM_TABLE[ch];
+      cell.appendChild(l); cell.appendChild(c);
+      ui.numGrid.appendChild(cell);
+    });
+  })();
+  ui.numDecoder.addEventListener('input', function () {
+    const t = numbersToText(ui.numDecoder.value);
+    ui.numDecoded.textContent = '→ ' + (t || '—');
   });
 
   /* ------------------------------------------------------------------ */

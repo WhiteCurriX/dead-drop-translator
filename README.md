@@ -54,7 +54,19 @@ El nombre y el tipo del archivo también van cifrados. Si comprimir con gzip aho
 3. **RX:** activa el interruptor → suelta el PNG en el osciloscopio (o púlsalo para elegirlo) → introduce la clave → **EXTRAER · DESCIFRAR** → **[ COPIAR MENSAJE ]** y, si había adjunto, **GUARDAR ARCHIVO**.
 
 ### Operación Entrenamiento
-En modo RX hay un minijuego para aprender a usar la consola: la Central te manda 4 transmisiones interceptadas y tienes que descubrir cada clave con una pista. La cuarta llega **en código Morse** y hay que descifrarla de oído con la chuleta. Si fallas, aparece una pista extra. Al completarlas se desbloquea el rango **OPERADOR DD-01**. El progreso se guarda en tu navegador.
+En modo RX hay un minijuego para aprender a usar la consola: la Central te manda 5 transmisiones interceptadas y tienes que descubrir cada clave con una pista. La cuarta llega **en código Morse** y la quinta desde una **estación de números**; ambas se descifran con la chuleta. Si fallas, aparece una pista extra. Al completarlas se desbloquea el rango **OPERADOR DD-01**. El progreso se guarda en tu navegador.
+
+### Doble fondo (negación plausible)
+Puedes añadir un **mensaje señuelo** con su propia clave. El señuelo va como paquete normal al principio de la imagen; tu mensaje real (y su adjunto) va a un **compartimento oculto** en la segunda mitad, sin cabecera en claro:
+
+```
+[ SALT (16) ][ IV (12) ][ LONGITUD cifrada (4 + 16) ][ CUERPO cifrado: TIPO (1) + datos ]
+```
+
+Antes de escribir nada, **todos** los LSB de la imagen se rellenan con ruido criptográfico. Por eso una imagen sin doble fondo es indistinguible de una con él: sin la clave real nadie puede demostrar que el compartimento existe. Al descifrar, la consola prueba primero el paquete normal y, si la clave no lo abre, el compartimento oculto, sin indicar nunca cuál de los dos ha abierto.
+
+### Estación de números
+El botón **((·)) DICTAR CLAVE** convierte tu clave en grupos de 5 cifras (A=01 … Z=27 con Ñ, dígitos 30–39, espacio 00) y una voz en español los lee dos veces, como las estaciones de la Guerra Fría, para dictarla en una llamada. La chuleta incluye la tabla y un descodificador. Si el navegador no tiene voz, la emisión se muestra en pantalla.
 
 ### Código Morse
 - **Manipulador telegráfico (TX):** escribe el mensaje pulsando: toque corto = punto, largo = raya. Se adapta a tu ritmo y traduce las letras en directo (también con la barra espaciadora).
@@ -99,6 +111,9 @@ No backend, no npm dependencies, no bundlers, no CDNs. Everything runs in your b
 1. **TX:** message → passphrase → **GENERAR PORTADORA** (or upload your own image) → **CIFRAR · INYECTAR · DESCARGAR PNG**.
 2. Send the PNG as a document; share the passphrase through another channel.
 3. **RX:** flip the switch → drop the PNG onto the oscilloscope → passphrase → **EXTRAER · DESCIFRAR**.
+
+### Decoy (plausible deniability) & numbers station
+An optional **decoy message** with its own password goes in the normal packet; the real message sits in a hidden compartment with no plaintext header, and the whole LSB plane is always filled with cryptographic noise, so its existence can't be proven. A **numbers station** mode reads your password aloud in Spanish as 5-digit groups (speech synthesis) so it can be dictated over a call.
 
 ### Morse code
 A telegraph key lets you type messages in Morse (adaptive timing), decrypted messages can be replayed in Morse, and the 4th training mission sends its password in Morse audio, with an interactive ITU chart (including Ñ).

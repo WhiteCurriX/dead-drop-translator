@@ -676,6 +676,39 @@ body[data-mode="tx"]::after { content: "▼ SUELTA PARA ADJUNTARLO · SI ES UN P
   }
 }
 
+/* ---------- Estación de números ---------- */
+.station { display: grid; gap: var(--space-2); }
+.station .hw-btn { width: 100%; }
+.station__groups {
+  font-size: var(--text-lg); letter-spacing: 0.22em; text-align: center; color: var(--accent);
+  text-shadow: 0 0 8px rgba(255,176,0,0.45); overflow-wrap: anywhere; line-height: 1.7;
+}
+.station__groups span { padding: 0 4px; border-radius: 4px; transition: background-color 120ms ease, color 120ms ease; }
+.station__groups span.is-now { color: var(--slate-900); background: var(--accent); text-shadow: none; }
+.sheet__h { font-size: var(--text-md); color: var(--accent); letter-spacing: 0.12em; margin: var(--space-4) 0 var(--space-2); }
+.sheet__grid--num { grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); margin-bottom: var(--space-3); }
+.sheet .input { margin-top: var(--space-2); }
+.sheet #numDecoded { margin-top: var(--space-2); text-transform: uppercase; }
+
+/* ---------- Doble fondo ---------- */
+.switchrow { display: flex; align-items: center; gap: var(--space-3); cursor: pointer; font-weight: 700; letter-spacing: 0.1em; font-size: var(--text-sm); color: var(--text-muted); }
+.switchrow input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.switchrow__ui {
+  position: relative; flex: none; width: 52px; height: 28px; border-radius: 999px;
+  background: var(--bg-module); border: 1px solid var(--border-metal); box-shadow: var(--shadow-inset);
+}
+.switchrow__ui::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%;
+  background: linear-gradient(180deg, #d5dae1, #7d8590);
+  transition: transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.switchrow input:checked + .switchrow__ui { border-color: var(--accent); background: rgba(255,176,0,0.15); }
+.switchrow input:checked + .switchrow__ui::after { transform: translateX(24px); background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+.switchrow input:checked ~ span:last-child { color: var(--accent); }
+.switchrow input:focus-visible + .switchrow__ui { outline: var(--focus-ring); outline-offset: 3px; }
+.input--decoy { color: #ffd27a; text-shadow: none; }
+.decoy.is-active .morsekey__summary { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, var(--border-metal)); }
+
 /* ---------- Diálogos: respaldo para navegadores sin showModal() ---------- */
 dialog:not([open]) { display: none; }
 dialog.is-fallback {
