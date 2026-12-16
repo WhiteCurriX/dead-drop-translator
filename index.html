@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>DEAD-DROP TRANSLATOR // Consola de cifrado y esteganografía</title>
+  <meta name="description" content="Consola de radio 100% client-side: cifra mensajes con AES-256-GCM + PBKDF2 y los oculta en los bits menos significativos de una imagen PNG. Sin servidores, sin rastro.">
+  <meta name="theme-color" content="#141619">
+  <meta name="color-scheme" content="dark">
+  <meta name="author" content="WhiteCurriX">
+  <meta name="robots" content="index, follow">
+
+  <!-- Open Graph / redes -->
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="DEAD-DROP TRANSLATOR">
+  <meta property="og:description" content="Cifrado AES-256-GCM + esteganografía LSB en PNG, todo en tu navegador. Una estación de números de bolsillo.">
+  <meta property="og:locale" content="es_ES">
+  <meta property="og:url" content="https://whitecurrix.github.io/dead-drop-translator/">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="DEAD-DROP TRANSLATOR">
+  <meta name="twitter:description" content="AES-256-GCM + LSB Steganography Radio Console. 100% client-side.">
+
+  <!-- Favicon SVG inline: onda de radio -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23141619'/%3E%3Cpath d='M6 32 Q12 14 18 32 T30 32 T42 32 T54 32 L58 32' fill='none' stroke='%2300ff66' stroke-width='4' stroke-linecap='round'/%3E%3Ccircle cx='52' cy='12' r='4' fill='%23ffb000'/%3E%3C/svg%3E">
+
+  <link rel="stylesheet" href="style.css">
+</head>
+<body data-mode="tx">
+  <a class="skip-link" href="#console">Saltar a la consola</a>
+
+  <div class="rack" id="console">
+    <!-- ===== CABECERA DEL CHASIS ===== -->
+    <header class="rack__header module">
+      <span class="screw screw--tl" aria-hidden="true"></span>
+      <span class="screw screw--tr" aria-hidden="true"></span>
+
+      <div class="brand">
+        <span class="led led--power is-on" aria-hidden="true"></span>
+        <div>
+          <h1 class="brand__title">DEAD-DROP <span class="brand__slash">//</span> TRANSLATOR</h1>
+          <p class="brand__sub">MOD. DD-01 · AES-256-GCM · LSB-RGB · 100% CLIENT-SIDE</p>
+        </div>
+      </div>
+
+      <button type="button" class="hw-btn hw-btn--small" id="btnAudio" aria-pressed="true">
+        <span class="led led--amber is-on" id="audioLed" aria-hidden="true"></span>
+        <span id="audioLabel">AUDIO: ON</span>
+      </button>
+    </header>
+
+    <!-- ===== INTERRUPTOR DE MODO ===== -->
+    <section class="module mode-bar" aria-label="Selector de modo">
+      <span class="mode-bar__label" id="labelTx" data-side="tx">[ TX // TRANSMITIR ]</span>
+
+      <button type="button" class="toggle" id="modeSwitch" role="switch" aria-checked="false"
+              aria-label="Cambiar entre modo TX (transmitir) y RX (interceptar)">
+        <span class="toggle__track" aria-hidden="true">
+          <span class="toggle__lever"></span>
+        </span>
+      </button>
+
+      <span class="mode-bar__label" id="labelRx" data-side="rx">[ RX // INTERCEPTAR ]</span>
+    </section>
+
+    <!-- ===== OSCILOSCOPIO CRT ===== -->
+    <section class="module scope" aria-label="Osciloscopio">
+      <div class="scope__bezel">
+        <div class="scope__screen" id="scopeWrap" tabindex="-1">
+          <canvas id="scope" aria-label="Osciloscopio: reacciona al mensaje en TX; zona para soltar imágenes en RX"></canvas>
+          <div class="scope__overlay" id="scopeOverlay" aria-hidden="true"></div>
+          <label class="scope__drop" id="dropZone" for="rxFile">
+            <span class="scope__drop-text" id="dropText">▼ SOLTAR PNG INTERCEPTADO AQUÍ · O PULSA PARA ELEGIR ▼</span>
+          </label>
+          <input type="file" id="rxFile" accept="image/png" class="visually-hidden">
+        </div>
+      </div>
+      <div class="scope__readouts">
+        <span>CH1 <b id="readFreq">000.0 Hz</b></span>
+        <span>AMP <b id="readAmp">0.00 V</b></span>
+        <span>BUF <b id="readBytes">0 B</b></span>
+      </div>
+    </section>
+
+    <!-- ===== PANEL TX ===== -->
+    <section class="module panel" id="panelTx" aria-labelledby="txTitle">
+      <h2 class="panel__title" id="txTitle"><span class="led led--amber is-on" aria-hidden="true"></span> CANAL DE TRANSMISIÓN</h2>
+
+      <div class="field">
+        <label for="txMessage" class="field__label">MENSAJE SECRETO</label>
+        <textarea id="txMessage" class="input input--area" rows="4" maxlength="20000"
+                  placeholder="El paquete está bajo el tercer banco del parque…" spellcheck="false" autocomplete="off"></textarea>
+      </div>
+
+      <div class="field">
+        <label for="txPassword" class="field__label">CLAVE DE CIFRADO</label>
+        <div class="input-row">
+          <input type="password" id="txPassword" class="input" autocomplete="new-password" placeholder="Frase de paso compartida">
+          <button type="button" class="hw-btn hw-btn--icon" data-reveal="txPassword" aria-label="Mostrar u ocultar la clave">◉</button>
+        </div>
+      </div>
+
+      <div class="carrier">
+        <div class="carrier__frame">
+          <canvas id="carrierCanvas" width="600" height="600" aria-label="Imagen portadora"></canvas>
+          <span class="carrier__empty" id="carrierEmpty">SIN PORTADORA</span>
+        </div>
+        <div class="carrier__controls">
+          <button type="button" class="hw-btn" id="btnGenerate">
+            <span class="led led--green" id="genLed" aria-hidden="true"></span> GENERAR PORTADORA
+          </button>
+          <label class="hw-btn" for="carrierUpload" id="carrierUploadLabel">⇪ IMAGEN PROPIA</label>
+          <input type="file" id="carrierUpload" accept="image/*" class="visually-hidden">
+          <p class="meta" id="entropySource">FUENTE DE ENTROPÍA: —</p>
+          <div class="meter" aria-hidden="true"><span class="meter__fill" id="capacityFill"></span></div>
+          <p class="meta" id="capacityReadout">CAPACIDAD: —</p>
+        </div>
+      </div>
+
+      <button type="button" class="hw-btn hw-btn--primary" id="btnEncode">
+        <span class="led led--red" id="txLed" aria-hidden="true"></span> CIFRAR · INYECTAR · DESCARGAR PNG
+      </button>
+
+      <aside class="warning" role="note">
+        <strong>⚠ PROTOCOLO DE ENVÍO:</strong> Enviar siempre como ARCHIVO / DOCUMENTO sin compresión. Apps como WhatsApp destruyen los bits ocultos si se envían como foto estándar.
+      </aside>
+    </section>
+
+    <!-- ===== PANEL RX ===== -->
+    <section class="module panel" id="panelRx" aria-labelledby="rxTitle" hidden>
+      <h2 class="panel__title" id="rxTitle"><span class="led led--green is-on" aria-hidden="true"></span> CANAL DE INTERCEPTACIÓN</h2>
+
+      <p class="meta" id="rxFileInfo">ARCHIVO: ninguno cargado — usa el osciloscopio para soltar o elegir un PNG.</p>
+
+      <div class="field">
+        <label for="rxPassword" class="field__label">CLAVE DE DESCIFRADO</label>
+        <div class="input-row">
+          <input type="password" id="rxPassword" class="input" autocomplete="off" placeholder="Frase de paso compartida">
+          <button type="button" class="hw-btn hw-btn--icon" data-reveal="rxPassword" aria-label="Mostrar u ocultar la clave">◉</button>
+        </div>
+      </div>
+
+      <button type="button" class="hw-btn hw-btn--primary" id="btnDecode" disabled>
+        <span class="led led--green" id="rxLed" aria-hidden="true"></span> EXTRAER · DESCIFRAR
+      </button>
+
+      <div class="terminal" aria-live="polite">
+        <div class="terminal__head">
+          <span>TELETIPO // SALIDA</span>
+          <button type="button" class="hw-btn hw-btn--small" id="btnCopy" hidden>[ COPIAR MENSAJE ]</button>
+        </div>
+        <pre class="terminal__body" id="rxOutput">&gt; ESPERANDO SEÑAL…</pre>
+      </div>
+    </section>
+
+    <!-- ===== BARRA DE ESTADO ===== -->
+    <footer class="module status">
+      <span class="led led--green is-on" id="statusLed" aria-hidden="true"></span>
+      <p class="status__line" id="statusLine" role="status" aria-live="polite">SISTEMA LISTO · NINGÚN DATO SALE DE ESTE DISPOSITIVO</p>
+    </footer>
+  </div>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
